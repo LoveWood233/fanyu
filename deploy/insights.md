@@ -67,7 +67,20 @@ systemctl list-timers 'fanyu-*'
 
 ## 复盘与验收
 
-按需使用下面两个命令。第一个在修复数据库登录问题后执行一次。第二个对已结束的历史时段发起正式分析，将 `END` 换为覆盖业务记录的北京时间偶数整点。附加 `--kind media` 可单独补素材小时报，允许任一整点。成功报告不会被重写。
+**隔离验收正式接口。** 选择有投稿且有销售记录的历史时段，用其北京时间偶数整点作为结束时间。以下示例先只核对输入，不发起付费请求。执行前确保服务器有容纳网站 SQLite 库副本的空闲内存。
+
+```sh
+END=$(TZ=Asia/Shanghai date -d yesterday +%FT16:00)
+sudo systemd-run --wait --pipe --collect --uid=fanyu --working-directory=/srv/fanyu/app \
+  -p EnvironmentFile=/etc/fanyu/runtime.env -p EnvironmentFile=-/etc/fanyu/insights.env \
+  /srv/fanyu/venv/bin/python -m server.verify_insights --end "$END"
+```
+
+在命令末尾加 `--call-api` 执行正式验收，全程最多五次付费请求。包括一份小时总结、一份两小时分析、四项指标共用的一次解读和两轮追问。命令以只读方式复制网站库到内存，复用正式应用及同一模型接口。测试管理员、报告和问答均只存在于副本。返回成功要求有全新接口响应、建议和追问内容，且回答的投稿数和销售单数与快照一致。模型若放弃给出区间，命令会单独说明。缺少密钥、缺少实际样本或接口出错时终止。
+
+**写入网站的正式复盘。** 以下命令用于恢复同步和回填报告。
+
+第一个在修复数据库登录问题后执行一次。第二个对已结束的历史时段发起正式分析，将 `END` 换为覆盖业务记录的北京时间偶数整点。附加 `--kind media` 可单独补素材小时报，允许任一整点。成功报告不会被重写。
 
 ```sh
 sudo systemd-run --wait --pipe --collect --uid=fanyu --working-directory=/srv/fanyu/app \
