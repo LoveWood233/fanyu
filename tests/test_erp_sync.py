@@ -33,6 +33,7 @@ class OfflineERP:
         assert query.lstrip().startswith("SELECT")
         query = (
             query.replace("dbo.tblRetail", "retail")
+            .replace("dbo.tblStore", "shops")
             .replace("CONVERT(char(10), FDate, 23)", "date(FDate)")
             .replace("CONVERT(char(10), MAX(FDate), 23)", "date(MAX(FDate))")
             .replace("CAST(FMakeTime AS date)", "date(FMakeTime)")
@@ -57,6 +58,8 @@ def offline(tmp_path, monkeypatch):
     with closing(connect(tmp_path)) as db, closing(sqlite3.connect(":memory:")) as source:
         source.execute("""CREATE TABLE retail(FDate, FStoreID, FMakeTime, FSaleAmount,
                           FMoneyReceived, FPayAmount, FAudited, FCanceled, FType)""")
+        source.execute("CREATE TABLE shops(FID integer, FName text)")
+        source.execute("INSERT INTO shops VALUES(9, '样例店')")
         erp = OfflineERP(source)
         monkeypatch.setattr(worker, "open_erp", lambda: erp)
         yield db, erp
@@ -81,7 +84,7 @@ def test_aggregates_and_replacement(offline):
           ('2026-12-25',NULL,'2026-12-26 10:10',NULL,0,NULL,1,0,0),
           ('2026-12-26',9,'2026-12-26 10:11:35',8.12,0,3,1,0,0),
           ('2026-12-26 23:59',9,'2026-12-26 10:11:00',10,1,10,1,0,0),
-          ('2026-12-26',9,NULL,1,1,1,0,0,0),
+          ('2026-12-26',9,'2026-12-26 10:12',1,NULL,NULL,NULL,NULL,0),
           ('2026-12-26',9,NULL,1,1,1,1,1,0),
           ('2026-12-26',9,NULL,1,1,1,1,0,1),
           ('2026-12-27',9,NULL,1,1,1,1,0,0);
@@ -90,7 +93,9 @@ def test_aggregates_and_replacement(offline):
     assert buckets(db) == [
         ("2026-12-25", -1, -1, 1, None, 0, None),
         ("2026-12-26", 9, 611, 2, 1812, 1, 1300),
+        ("2026-12-26", 9, 612, 1, 100, 0, None),
     ]
+    assert db.execute("SELECT name FROM erp_stores WHERE store=9").fetchone()[0] == "样例店"
     assert status(db)["first_day"] == "2025-12-27"
     erp.source.execute("UPDATE retail SET FCanceled=1")
     erp.calls.clear()
@@ -178,3 +183,17 @@ def test_interrupted_full_read_keeps_previous_cache(offline, monkeypatch):
     assert buckets(db) == old
     assert status(db)["synced_at"] == status(db)["last_full_at"] == NOW.isoformat()
     assert "private" not in str(status(db))
+
+
+def test_driver_disconnect_does_not_miss_next_short_online_window(offline, monkeypatch):
+    db, erp = offline
+    erp.source.execute(
+        "INSERT INTO retail VALUES ('2026-12-26',9,'2026-12-26 10:00',45,1,1,NULL,NULL,0)"
+    )
+    login = Mock(side_effect=[RuntimeError(20002, "private transport details"), erp])
+    monkeypatch.setattr(worker, "open_erp", login)
+    assert worker.sync(db, NOW) == worker.TRANSPORT_ERROR
+    assert status(db)["synced_at"] is None and "private" not in str(status(db))
+    assert worker.sync(db, NOW + timedelta(minutes=1)) is None
+    assert buckets(db) == [("2026-12-26", 9, 600, 1, 4500, 1, 100)]
+    assert status(db)["error"] is None

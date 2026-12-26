@@ -111,6 +111,20 @@ def erp_response(args, now):
     return result
 
 
+def store_labels():
+    return {r["store"]: r["name"] for r in query("SELECT store,name FROM erp_stores")}
+
+
+def localize_stores(result):
+    # Only the signed-in web view receives names. Stored model facts use numbers.
+    names = store_labels()
+    for store in result["stores"]:
+        name = names.get(store.get("store_id"))
+        if name:
+            store["label"] = name + " · " + store["label"]
+    return result
+
+
 @bp.get("/insights/erp")
 def erp():
     rid = request.args.get("report")
@@ -122,18 +136,20 @@ def erp():
         require(report, "找不到该期报告", 404)
         snapshot = json.loads(report["facts"])["business"]
         require(snapshot.get("current"), "这期报告没有销售快照。", 404)
-        return dict(
-            snapshot,
-            status="snapshot",
-            report_id=int(rid),
-            end=report["end_at"],
-            message="",
-            notes={},
-            generated_at=None,
-            latest=None,
-            can_analyze=False,
+        return localize_stores(
+            dict(
+                snapshot,
+                status="snapshot",
+                report_id=int(rid),
+                end=report["end_at"],
+                message="",
+                notes={},
+                generated_at=None,
+                latest=None,
+                can_analyze=False,
+            )
         )
-    return erp_response(request.args, clock())
+    return localize_stores(erp_response(request.args, clock()))
 
 
 @bp.post("/insights/erp/notes")
@@ -146,7 +162,7 @@ def notes():
             audit("erp_notes", dashboard["date"])
     except ai.ServiceError:
         raise Problem("智能分析暂时不可用，请稍后重试。", 503) from None
-    return erp_response(args, clock())
+    return localize_stores(erp_response(args, clock()))
 
 
 @bp.get("/insights/overview")
@@ -227,12 +243,17 @@ def chat():
     require(ai.configured(), MISSING_AI, 503)
     uid = g.user["id"]
     names = identities()
+    store_names = store_labels()
+
+    def redact(content):
+        for sid, name in store_names.items():
+            if len(name) >= 2:
+                content = content.replace(name, f"门店 {sid}")
+        return ai.redact_question(content, names)
+
     thread = messages(rid)
-    conversation = [
-        {"role": m["role"], "content": ai.redact_question(m["content"], names)}
-        for m in thread[-10:]
-    ]
-    conversation.append({"role": "user", "content": ai.redact_question(text, names)})
+    conversation = [{"role": m["role"], "content": redact(m["content"])} for m in thread[-10:]]
+    conversation.append({"role": "user", "content": redact(text)})
     context = {
         "end": row["end_at"],
         "snapshot": json.loads(row["facts"]),

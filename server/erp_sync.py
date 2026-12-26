@@ -13,6 +13,7 @@ from .db import connect, init_db
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
 LOGIN_ERROR = "销售数据登录失败，请核对连接配置后手动恢复同步。"
+TRANSPORT_ERROR = "销售数据连接中断，将在下一分钟重试。"
 SYNC_ERROR = "销售数据同步暂时失败，五分钟后重试。"
 
 # Send only aggregates across the ERP boundary. YYYYMMDD parameters also work
@@ -30,7 +31,7 @@ FROM (
                 ELSE -1 END AS recorded_minute,
            FSaleAmount, FMoneyReceived, FPayAmount
     FROM dbo.tblRetail
-    WHERE FAudited=1 AND FCanceled=0 AND FType=0
+    WHERE FType=0 AND (FCanceled=0 OR FCanceled IS NULL)
       AND FDate >= %s AND FDate < %s
 ) AS retail
 GROUP BY business_day, store_id, recorded_minute
@@ -38,7 +39,7 @@ GROUP BY business_day, store_id, recorded_minute
 LATEST_BEFORE = """
 SELECT CONVERT(char(10), MAX(FDate), 23)
 FROM dbo.tblRetail
-WHERE FAudited=1 AND FCanceled=0 AND FType=0 AND FDate < %s
+WHERE FType=0 AND (FCanceled=0 OR FCanceled IS NULL) AND FDate < %s
 """
 
 
@@ -104,7 +105,8 @@ def sync(db, now, start=None, end=None, force=False):
     if not force and state["error"]:
         if state["error"] == LOGIN_ERROR:
             return
-        if now - datetime.fromisoformat(state["attempted_at"]) < timedelta(minutes=5):
+        delay = 1 if state["error"] == TRANSPORT_ERROR else 5
+        if now - datetime.fromisoformat(state["attempted_at"]) < timedelta(minutes=delay):
             return
 
     today = now.date()
@@ -127,9 +129,17 @@ def sync(db, now, start=None, end=None, force=False):
     try:
         with closing(open_erp()) as erp, closing(erp.cursor()) as cursor:
             start, rows = collect(cursor, start, end, full)
+            if full or force:
+                cursor.execute(
+                    "SELECT FID,FName FROM dbo.tblStore WHERE FID>0 AND FName IS NOT NULL"
+                )
+                stores = [(int(k), str(v).strip()) for k, v in cursor]
         # Do not lock the portal database while waiting on SQL Server.
         with db:
             db.execute("BEGIN IMMEDIATE")
+            if full or force:
+                db.execute("DELETE FROM erp_stores")
+                db.executemany("INSERT INTO erp_stores(store,name) VALUES (?,?)", stores)
             db.execute(
                 "DELETE FROM erp_buckets WHERE day BETWEEN ? AND ?",
                 (start.isoformat(), end.isoformat()),
@@ -152,7 +162,12 @@ def sync(db, now, start=None, end=None, force=False):
             )
     except Exception as exc:
         # Driver exceptions may contain host names, account names or raw SQL.
-        error = LOGIN_ERROR if "18456" in str(exc) else SYNC_ERROR
+        if "18456" in str(exc):
+            error = LOGIN_ERROR
+        elif exc.args and exc.args[0] in (20002, 20004, 20009):
+            error = TRANSPORT_ERROR
+        else:
+            error = SYNC_ERROR
         db.execute("UPDATE erp_state SET attempted_at=?,error=? WHERE id=1", (stamp, error))
         return error
 

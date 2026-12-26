@@ -6,6 +6,9 @@ CREATE TABLE IF NOT EXISTS erp_state (
     first_day TEXT, last_day TEXT, synced_at TEXT, attempted_at TEXT,
     error TEXT, last_full_at TEXT
 ) STRICT;
+CREATE TABLE IF NOT EXISTS erp_stores (
+    store INTEGER PRIMARY KEY, name TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS erp_buckets (
     day TEXT NOT NULL, store INTEGER NOT NULL,
     minute INTEGER NOT NULL CHECK(minute BETWEEN -1 AND 1439),

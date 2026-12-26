@@ -313,3 +313,16 @@ def test_notes_match_all_dates_stores_and_period(app):
         run("UPDATE erp_buckets SET store=123 WHERE day=?", (day.isoformat(),))
         assert newer["current"] == board(day, 7, MOMENT)["current"]
         assert note_values(newer) != note_values(board(day, 7, MOMENT))
+
+
+def test_store_names_stay_in_local_view(app):
+    cli = admin_client(app)
+    with app.app_context():
+        sales_fixture()
+        run("INSERT INTO erp_stores(store,name) VALUES(1,'内部门店名')")
+        generate("business", rounded(MOMENT, 2), MOMENT)
+        report = one("SELECT id,facts FROM insight_reports WHERE kind='business'")
+        assert "内部门店名" not in report["facts"] and "门店 1" in report["facts"]
+    for path in ("/erp", "/erp?report=" + str(report["id"])):
+        page = cli.get(BASE + path).get_json()
+        assert page["stores"][0]["label"] == "内部门店名 · 门店 1"

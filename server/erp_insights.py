@@ -9,7 +9,7 @@ from .media_insights import CHINA
 
 DAY = timedelta(days=1)
 HOUR = timedelta(hours=1)
-BASIS = "按单据日期统计已审核、未作废的销售类收款单，未扣退货。已收款按单据标记统计。"
+BASIS = "按单据日期汇总销售类收款单，排除明确作废单，含未标收款的单据，未扣退货。收款占比按标记计算，空白不判作欠款。"
 METRICS = ("sales", "orders", "avg", "rate")
 TOTALS = """SUM(orders) orders, SUM(paid) paid,
        CASE WHEN count(*)=count(sales_cents) THEN sum(sales_cents) END cents,
@@ -68,6 +68,7 @@ def _stores(today, week, cutoff, compare):
         data = stores.setdefault(
             sid,
             dict(
+                store_id=sid,
                 label=f"门店 {sid}" if sid > 0 else f"未分配门店（{sid}）",
                 sales=0,
                 orders=0,
