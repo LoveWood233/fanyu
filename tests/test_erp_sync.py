@@ -190,7 +190,7 @@ def test_driver_disconnect_does_not_miss_next_short_online_window(offline, monke
     erp.source.execute(
         "INSERT INTO retail VALUES ('2026-12-26',9,'2026-12-26 10:00',45,1,1,NULL,NULL,0)"
     )
-    login = Mock(side_effect=[RuntimeError(20002, "private transport details"), erp])
+    login = Mock(side_effect=[RuntimeError((20002, b"private transport details")), erp])
     monkeypatch.setattr(worker, "open_erp", login)
     assert worker.sync(db, NOW) == worker.TRANSPORT_ERROR
     assert status(db)["synced_at"] is None and "private" not in str(status(db))

@@ -162,9 +162,12 @@ def sync(db, now, start=None, end=None, force=False):
             )
     except Exception as exc:
         # Driver exceptions may contain host names, account names or raw SQL.
+        code = exc.args[0] if exc.args else None
+        if isinstance(code, tuple) and code:
+            code = code[0]
         if "18456" in str(exc):
             error = LOGIN_ERROR
-        elif exc.args and exc.args[0] in (20002, 20004, 20009):
+        elif code in (20002, 20004, 20009):
             error = TRANSPORT_ERROR
         else:
             error = SYNC_ERROR
