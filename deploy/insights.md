@@ -41,6 +41,30 @@ systemctl list-timers 'fanyu-*'
 - **经营报告**每小时第 2 分钟运行，统计刚结束的一小时。经营分析取最近结束的偶数整点前两小时，已成功的同一期直接复用。时间统一按北京时间，包含起点、不含终点。停机恢复后补跑最近一期，中间缺期可指定时段回填。
 - **未配置模型**时仍显示基础统计。未同步的销售数据不填零。无有效销售快照时，报告只分析站内情况。
 
+## 补入更早的历史记录
+
+先检查 `erp_state.first_day`，从这个日期的前一天开始往前分批读取。每批的起止日期都包含在内，须和已有区间相邻或重叠。补历史时使用与分钟同步相同的只读账号，仍只取门店、分钟级汇总。每批完成后一次性写入网站，后续年度滚动刷新保留已补入的早期记录。
+
+在业务低峰、网站库已备份时运行下面的示例。将两个日期换成实际批次边界。先暂停分钟计时器并等待当次同步结束，脚本退出时自动恢复。
+
+```sh
+(
+  set -eu
+  FIRST=2024-01-01
+  LAST=2024-03-31
+  sudo systemctl stop fanyu-erp-sync.timer
+  trap 'sudo systemctl start fanyu-erp-sync.timer' EXIT
+  while systemctl show -p ActiveState --value fanyu-erp-sync.service | grep -Eq '^(activating|active|deactivating)$'; do
+    sleep 1
+  done
+  sudo systemd-run --wait --pipe --collect --uid=fanyu --working-directory=/srv/fanyu/app \
+    -p EnvironmentFile=/etc/fanyu/runtime.env -p EnvironmentFile=/etc/fanyu/erp.env \
+    /srv/fanyu/erp/bin/python -m server.erp_sync --start "$FIRST" --end "$LAST" --force
+)
+```
+
+对账时先在源库按单据日期独立汇总，再与网站逐日比对单数、销售额和已标收款单数。任一单据缺金额时，该日金额和单均金额留空。录入日期与单据日期不一致、录入时间缺失或全天仅有零点记录的日期，保留日总数，跳过无法对齐的分时复盘。历史报告按本次读取的账本复算，之后发生的改单可能使当前明细与原报告不同。
+
 ## 复盘与验收
 
 按需使用下面两个命令。第一个在修复数据库登录问题后执行一次。第二个对已结束的历史时段发起正式分析，将 `END` 换为覆盖业务记录的北京时间偶数整点。附加 `--kind media` 可单独补素材小时报，允许任一整点。成功报告不会被重写。

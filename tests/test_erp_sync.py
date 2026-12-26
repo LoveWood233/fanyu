@@ -119,6 +119,23 @@ def test_first_successful_refresh_each_hour_picks_up_backdated_edits(offline):
     assert not buckets(db)
 
 
+def test_older_history_survives_next_rolling_year_refresh(offline):
+    db, erp = offline
+    erp.source.executemany(
+        "INSERT INTO retail VALUES (?,9,?,50,1,1,NULL,NULL,0)",
+        [(d, d + " 09:00") for d in ("2024-02-29", "2026-12-26")],
+    )
+    assert worker.sync(db, NOW) is None
+    assert [r[0] for r in buckets(db)] == ["2026-12-26"]
+    first = date(2024, 2, 29)
+    last = date.fromisoformat(status(db)["first_day"]) - worker.DAY
+    assert worker.sync(db, NOW + timedelta(minutes=5), first, last, force=True) is None
+    assert status(db)["synced_at"] == NOW.isoformat()
+    assert worker.sync(db, NOW + worker.DAY) is None
+    assert status(db)["first_day"] == first.isoformat()
+    assert [r[0] for r in buckets(db)] == ["2024-02-29", "2026-12-26"]
+
+
 @pytest.mark.parametrize("anchor", ["2024-06-30", "2026-01-01"])
 def test_latest_window_and_manual_backfill(offline, anchor):
     db, erp = offline
