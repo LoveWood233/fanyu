@@ -530,7 +530,7 @@ function Content({
           )}
         </div>
       )}
-      {!stale && data.can_analyze && !data.generated_at && (
+      {!error && data.can_analyze && !data.generated_at && (
         <div className="erp-row erp-context" role="status">
           <span>{analyzing ? '正在生成 AI 解读…' : noteError || '数据已更新，可重新分析。'}</span>
           {!analyzing && (
@@ -546,7 +546,11 @@ function Content({
         ) : (
           <>
             <div className="erp-row erp-context">
-              <strong>按单据日期</strong>
+              <strong>
+                {data.as_of?.startsWith(data.date)
+                  ? '当日截至 ' + stamp(data.as_of).slice(-5) + ' · 往日全天'
+                  : '按单据日期 · 全天'}
+              </strong>
               <span>{data.comparison}</span>
             </div>
             <div className="erp-grid">

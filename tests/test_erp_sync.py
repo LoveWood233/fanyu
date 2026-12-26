@@ -105,6 +105,20 @@ def test_aggregates_and_replacement(offline):
     assert status(db)["first_day"] == "2025-12-27"
 
 
+def test_first_successful_refresh_each_hour_picks_up_backdated_edits(offline):
+    db, erp = offline
+    erp.source.execute(
+        "INSERT INTO retail VALUES ('2026-12-23',9,'2026-12-23 12:00',50,1,1,NULL,NULL,0)"
+    )
+    assert worker.sync(db, NOW) is None
+    erp.source.execute("UPDATE retail SET FCanceled=1")
+    assert worker.sync(db, NOW + timedelta(minutes=30)) is None
+    assert len(buckets(db)) == 1
+    assert worker.sync(db, NOW + timedelta(minutes=65)) is None
+    assert erp.calls[-1][1] == ("20261219", "20261227")
+    assert not buckets(db)
+
+
 @pytest.mark.parametrize("anchor", ["2024-06-30", "2026-01-01"])
 def test_latest_window_and_manual_backfill(offline, anchor):
     db, erp = offline

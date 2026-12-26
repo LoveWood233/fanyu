@@ -141,6 +141,8 @@ def test_period_comparison_is_weighted_and_not_a_full_day(app):
         live = board(today, 7, MOMENT)
         assert live["previous"]["orders"] == 1
         assert live["current"]["orders"] == 3
+        assert live["series"][-2]["orders"] == 2
+        assert board(today, 30, MOMENT)["series"][-8]["orders"] == 8
         assert live["current"]["sales"] == 111.05
         assert live["current"]["avg"] == 37.02
         assert live["current"]["rate"] == 66.67
@@ -156,8 +158,34 @@ def test_period_comparison_is_weighted_and_not_a_full_day(app):
         assert board(today - 180 * DAY, 7, MOMENT)["current"] is None
         bucket(today - DAY, -1, 1, None, 0)
         not_comparable = board(today, 7, MOMENT)
-        assert not_comparable["series"][-2]["orders"] is None
+        assert not_comparable["series"][-2]["orders"] == 3
+        assert not_comparable["series"][-2]["sales"] is None
+        assert not_comparable["previous"]["orders"] == 1
+        bucket(today - 7 * DAY, -1, 1, 100, 0)
+        assert board(today, 7, MOMENT)["previous"] is None
         assert board(today - DAY, 7, MOMENT)["current"]["sales"] is None
+
+
+def test_closed_days_stay_whole_at_midnight_and_during_an_outage(app):
+    from server.erp_insights import can_analyze
+
+    with app.app_context():
+        sales_fixture()
+        midnight = rounded(MOMENT, 2).replace(hour=0)
+        run("DELETE FROM erp_buckets WHERE day=?", (midnight.date().isoformat(),))
+        run("UPDATE erp_state SET synced_at=?", (iso(midnight),))
+        view = board(midnight.date(), 7, midnight)
+        assert [p["orders"] for p in view["series"]] == [7, 6, 5, 4, 3, 2, 0]
+        assert view["previous"]["orders"] == 0
+        run("UPDATE erp_state SET error='interrupted'")
+        assert can_analyze(board((midnight - DAY).date(), 7, MOMENT))
+        assert not can_analyze(board(midnight.date(), 7, MOMENT))
+        generate("business", midnight, MOMENT, replay=True)
+        assert json.loads(one("SELECT facts FROM insight_reports")[0])["business"]["current"]["orders"] == 2
+        assert not board(midnight.date(), 7, MOMENT, until=rounded(MOMENT, 2))["current"]
+        assert candidate_forecasts(rounded(MOMENT, 2), MOMENT, replay=True) is None
+        end = rounded(MOMENT, 2) - DAY
+        assert candidate_forecasts(end, MOMENT, replay=True)["bands"]["recent"] == [8, 29]
 
 
 def test_two_hour_history_uses_prior_weeks_only(app):

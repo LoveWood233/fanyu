@@ -97,7 +97,7 @@ def has_recent_orders(day):
 
 
 def board(day: date, days: int, now: datetime, until: datetime | None = None):
-    """A date selects a full day. Current and report days can use a matched entry-time cutoff."""
+    """Keep closed days whole in trends. Match the KPI comparison by entry time."""
     state, status, message = sync_state(now)
     today, week = day.isoformat(), (day - 7 * DAY).isoformat()
     output = dict(
@@ -134,7 +134,7 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
         output.update(status="live", message="")
     # At 00:00 a report uses the previous full business day, never a new day's zeros.
     stop = min(until or now, sync)
-    if stop.date() < day:
+    if stop.date() < day or (until and until > sync):
         output.update(message="所选时点尚未同步。")
         return output
     cutoff = 1440
@@ -147,13 +147,13 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
         invalid = {
             row[0]
             for row in query(
-                """SELECT day FROM erp_buckets WHERE day BETWEEN ? AND ?
+                """SELECT day FROM erp_buckets WHERE day IN (?,?)
                GROUP BY day HAVING min(minute)<0 OR max(minute)=0""",
-                (begin, today),
+                (week, today),
             )
         }
         if today in invalid:
-            if until and until < sync:
+            if until:
                 output.update(message="历史录入时刻不完整，无法还原当时数据。")
                 return output
             # Only a live total is meaningful if the entry time was not captured.
@@ -161,27 +161,39 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
             output["comparison"] = "录入时间不全，暂停同期比较"
             output["basis"] += " 所选日为已同步合计，其余为日总计。"
         else:
-            output["basis"] += f" 各日按录入时间截至 {stop:%H:%M}，空缺表示无法对齐时段。"
+            boundary = "之前" if until else "为止"
+            output["basis"] += (
+                f" 当日及上周同期对比按录入时间统计至 {stop:%H:%M} {boundary}。"
+                "趋势和每日明细中，往日按全天统计。"
+            )
     data = {
         r["day"]: r
         for r in query(
             f"""SELECT day,{TOTALS} FROM erp_buckets
-           WHERE day BETWEEN ? AND ? AND (?=1440 OR (minute>=0 AND minute<?))
+           WHERE day BETWEEN ? AND ? AND (day<? OR ?=1440 OR (minute>=0 AND minute<?))
            GROUP BY day""",
-            (begin, today, cutoff, cutoff),
+            (begin, today, today, cutoff, cutoff),
         )
     }
 
     def daily(key):
-        known = first <= key <= last and (cutoff == 1440 or key not in invalid)
-        return point(key, data.get(key), known)
+        return point(key, data.get(key), first <= key <= last)
 
     current = daily(today)
-    previous = (
-        daily(week) if today not in invalid and week not in invalid and week >= first else None
-    )
-    if previous is not None:
+    previous = None
+    if not invalid and week >= first:
+        if cutoff < 1440:
+            matched = one(
+                f"""SELECT {TOTALS} FROM erp_buckets
+                    WHERE day=? AND minute>=0 AND minute<? GROUP BY day""",
+                (week, cutoff),
+            )
+            previous = point(week, matched)
+        else:
+            previous = daily(week)
         output["comparison"] = "较上周同期" if cutoff < 1440 else "较上周同日"
+    elif week in invalid and today not in invalid:
+        output["comparison"] = "上周录入时间不全，暂停同期比较"
     output.update(
         current=current,
         previous=previous,
@@ -198,6 +210,20 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
             if stored.get("values") == note_values(output):
                 output.update(notes=stored["notes"], generated_at=note["generated_at"])
     return output
+
+
+def can_analyze(snapshot):
+    """A failed current refresh does not invalidate a previously closed business day."""
+    return bool(
+        snapshot["current"]
+        and (
+            snapshot["status"] == "live"
+            or (
+                snapshot["status"] == "stale"
+                and snapshot["date"] < stamp(snapshot["as_of"]).date().isoformat()
+            )
+        )
+    )
 
 
 def note_values(snapshot):
@@ -239,7 +265,7 @@ def interval_count(start: datetime, state):
 def candidate_forecasts(end: datetime, now: datetime, *, replay=False):
     """Forecast options from prior weeks only. The model selects a band, never invents sales."""
     state, status, _ = sync_state(now)
-    if status not in ("live", "quiet") or end > now:
+    if not state or not state["synced_at"] or end > min(now, stamp(state["synced_at"])):
         return None
     if not replay and (status != "live" or now - end > timedelta(minutes=15)):
         return None

@@ -9,7 +9,7 @@ from flask import Blueprint, g, request
 from . import insight_ai as ai
 from .common import Problem, admin, data, field, require, web_only
 from .db import audit, one, query, run, transaction
-from .erp_insights import CHINA, HOUR, board, stamp, sync_state
+from .erp_insights import CHINA, HOUR, board, can_analyze, stamp, sync_state
 from .insight_worker import (
     anonymized,
     history_result,
@@ -112,9 +112,7 @@ def erp_response(args, now):
         and result["latest"]
     ):
         result = board(date.fromisoformat(result["latest"]), int(days), now)
-    result["can_analyze"] = bool(
-        ai.configured() and result["status"] == "live" and result["current"]
-    )
+    result["can_analyze"] = ai.configured() and can_analyze(result)
     return result
 
 

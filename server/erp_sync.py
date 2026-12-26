@@ -118,7 +118,11 @@ def sync(db, now, start=None, end=None, force=False):
         full = not previous or (
             now.hour >= 2 and datetime.fromisoformat(previous).astimezone(SHANGHAI).date() < today
         )
-        start = today - (364 if full else 1) * DAY
+        # Sales can be revised several days after entry. Refresh the whole
+        # comparison week on the first successful sync of each local hour.
+        hour = now.replace(minute=0, second=0, microsecond=0)
+        new_hour = not state["synced_at"] or datetime.fromisoformat(state["synced_at"]) < hour
+        start = today - (364 if full else 7 if new_hour else 1) * DAY
         end = today
         if last and last + DAY < start:
             start = last + DAY

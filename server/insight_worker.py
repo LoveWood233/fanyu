@@ -11,6 +11,7 @@ from .erp_insights import (
     CHINA,
     HOUR,
     board,
+    can_analyze,
     candidate_forecasts,
     facts_for_board,
     interval_count,
@@ -88,7 +89,7 @@ def overview_facts(start, end):
 
 def update_notes(snapshot, now):
     """Reuse an analysis only while its displayed inputs still agree."""
-    if not snapshot["current"] or snapshot["status"] != "live" or snapshot["notes"]:
+    if not can_analyze(snapshot) or snapshot["notes"]:
         return False
     if not ai.configured():
         raise ai.ServiceError("unconfigured")
@@ -117,7 +118,9 @@ def update_notes(snapshot, now):
 def _business(end, now, facts, stats, retrospective):
     day = (end - timedelta(seconds=1)).date()
     overview = board(day, 30, now, until=end)
-    valid = overview["current"] is not None and overview["status"] == "live"
+    # board(until=...) only returns a current value when the cache covers
+    # this exact cutoff, even if a later connection attempt failed.
+    valid = overview["current"] is not None
     forecast = None
     if valid:
         facts["business"] = facts_for_board(overview)
