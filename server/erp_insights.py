@@ -81,6 +81,8 @@ def _stores(today, week, cutoff, compare):
             data.update(sales=money(r["cents"]), orders=r["orders"], paid=r["paid"])
         else:
             data.update(previous_sales=money(r["cents"]), previous_orders=r["orders"])
+    if not any(sid > 0 for sid in stores):
+        return []
     return sorted(stores.values(), key=lambda x: (-x["orders"], x["label"]))
 
 
@@ -157,7 +159,7 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
             # Only a live total is meaningful if the entry time was not captured.
             cutoff = 1440
             output["comparison"] = "录入时间不全，暂停同期比较"
-            output["basis"] += " 今日为已同步合计，其余为日总计。"
+            output["basis"] += " 所选日为已同步合计，其余为日总计。"
         else:
             output["basis"] += f" 各日按录入时间截至 {stop:%H:%M}，空缺表示无法对齐时段。"
     data = {
@@ -186,6 +188,8 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
         series=[daily((start + i * DAY).isoformat()) for i in range(days)],
         stores=_stores(today, week, cutoff, bool(previous)),
     )
+    if not output["stores"] and current["orders"] and status == "stale":
+        output["message"] = f"同步延迟，仅有 {first} 至 {last} 的每日汇总，暂无门店明细。"
     if until is None:
         note = one("SELECT * FROM insight_notes WHERE day=? AND days=?", (today, days))
         if note:

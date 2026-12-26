@@ -564,6 +564,7 @@ export default function ErpBoard({
   const [days, setDays] = useState(7)
   const [ledger, setLedger] = useState(detail)
   const report = useReport(date, days)
+  const prior = report.data?.status === 'stale' && report.data.date !== today()
   function setDate(day: string) {
     choose(day === today() ? '' : day)
   }
@@ -575,7 +576,7 @@ export default function ErpBoard({
     <div className="erp-board">
       <div className="erp-row erp-tools">
         <div className="erp-row">
-          <h2>{ledger ? '销售单汇总' : date ? '历史经营' : '今日经营'}</h2>
+          <h2>{ledger ? '销售单汇总' : date ? '历史经营' : prior ? '最近汇总' : '今日经营'}</h2>
           <div className="erp-tabs">
             {[7, 30, 90].map((d) => (
               <button key={d} aria-pressed={days === d} onClick={() => setDays(d)}>

@@ -105,6 +105,13 @@ def erp_response(args, now):
     require(days in ("7", "30", "90"), "请选择 7、30 或 90 天")
     day = day_arg(args.get("date"), now)
     result = board(day, int(days), now)
+    if (
+        not args.get("date")
+        and result["status"] == "stale"
+        and not result["current"]
+        and result["latest"]
+    ):
+        result = board(date.fromisoformat(result["latest"]), int(days), now)
     result["can_analyze"] = bool(
         ai.configured() and result["status"] == "live" and result["current"]
     )

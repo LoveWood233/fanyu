@@ -326,3 +326,24 @@ def test_store_names_stay_in_local_view(app):
     for path in ("/erp", "/erp?report=" + str(report["id"])):
         page = cli.get(BASE + path).get_json()
         assert page["stores"][0]["label"] == "内部门店名 · 门店 1"
+
+
+def test_daily_only_cache_keeps_its_actual_date_during_outage(app):
+    cli = admin_client(app)
+    last = MOMENT - DAY
+    with app.app_context():
+        run(
+            "INSERT INTO erp_state(id,first_day,last_day,synced_at,error) VALUES(1,?,?,?,?)",
+            ((last.date() - 7 * DAY).isoformat(), last.date().isoformat(), iso(last), "offline"),
+        )
+        for i in range(8):
+            bucket(last.date() - i * DAY, -1, i + 1, 10000, 1, store=-1)
+        assert interval_count(rounded(last - DAY, 2), one("SELECT * FROM erp_state")) is None
+        assert candidate_forecasts(rounded(last - DAY, 2), MOMENT, replay=True) is None
+    current = cli.get(BASE + "/erp?days=30").get_json()
+    assert current["status"] == "stale" and "每日汇总" in current["message"]
+    assert not current["can_analyze"] and current["previous"] is None
+    assert current["date"] == last.date().isoformat() and not current["stores"]
+    assert [d["orders"] for d in current["series"]] == [None] * 22 + list(range(8, 0, -1))
+    explicit = cli.get(BASE + "/erp?date=" + MOMENT.date().isoformat()).get_json()
+    assert explicit["current"] is None
