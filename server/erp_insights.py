@@ -86,11 +86,13 @@ def _stores(today, week, cutoff, compare):
     return sorted(stores.values(), key=lambda x: (-x["orders"], x["label"]))
 
 
-def has_recent_orders(day):
+def has_recent_orders(day, cutoff=1440):
+    key = day.isoformat()
     return (
         one(
-            "SELECT 1 FROM erp_buckets WHERE day BETWEEN ? AND ? LIMIT 1",
-            ((day - 6 * DAY).isoformat(), day.isoformat()),
+            """SELECT 1 FROM erp_buckets WHERE day BETWEEN ? AND ?
+               AND (day<? OR minute<?) LIMIT 1""",
+            ((day - 6 * DAY).isoformat(), key, key, cutoff),
         )
         is not None
     )
@@ -127,11 +129,6 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
     if today < first or today > last:
         output.update(message="所选日期不在已同步范围内。")
         return output
-    if not has_recent_orders(day):
-        output.update(message="所选日期及此前 6 天未查到销售单，请核对营业日期和数据来源。")
-        return output
-    if status == "quiet" and day < now.date():
-        output.update(status="live", message="")
     # At 00:00 a report uses the previous full business day, never a new day's zeros.
     stop = min(until or now, sync)
     if stop.date() < day or (until and until > sync):
@@ -140,6 +137,11 @@ def board(day: date, days: int, now: datetime, until: datetime | None = None):
     cutoff = 1440
     if stop.date() == day:
         cutoff = min(1440, stop.hour * 60 + stop.minute + (0 if until and stop == until else 1))
+    if not has_recent_orders(day, cutoff):
+        output.update(message="所选时点及此前 6 天未查到销售单，请核对营业日期和数据来源。")
+        return output
+    if status == "quiet" and day < now.date():
+        output.update(status="live", message="")
     start = day - (days - 1) * DAY
     begin = min(start.isoformat(), week)
     invalid = set()

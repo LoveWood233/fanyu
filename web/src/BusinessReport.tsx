@@ -66,7 +66,7 @@ function Sources({ r }: { r: Report }) {
           <ChevronRight size={14} />
         </a>
       )}
-      <a href={'#insights/media/' + r.media_date + '/' + r.media_hour + '/2h'}>
+      <a href={`#insights/media/${r.media_date}/${r.media_hour}/2h/${r.id}`}>
         <Clapperboard size={16} />
         素材与成片来源
         <ChevronRight size={14} />
@@ -371,8 +371,7 @@ function Archive({ items, select }: { items: Report[]; select: (id: number) => v
   )
 }
 
-export default function BusinessReport({ initialId }: { initialId?: number }) {
-  const [id, setId] = useState<number | undefined>(initialId)
+export default function BusinessReport({ initialId: id }: { initialId?: number }) {
   const [view, setView] = useState<'brief' | 'chat' | 'history'>('brief')
   const { data, busy, error, retry } = useLoad<ResponseData>(
     '/insights/report' + (id === undefined ? '' : '?id=' + id),
@@ -410,17 +409,23 @@ export default function BusinessReport({ initialId }: { initialId?: number }) {
     }
   }, [latestEnd])
   function show(page: typeof view, reportId?: number) {
+    if (reportId !== undefined && reportId !== id) {
+      location.hash = 'analysis/' + reportId
+      return
+    }
     setView(page)
-    if (reportId !== undefined) setId(reportId)
     window.scrollTo(0, 0)
   }
   function current() {
+    if (id !== undefined) {
+      location.hash = 'analysis'
+      return
+    }
     show('brief')
     if (hasNewReport) {
       setHasNewReport(false)
       retry()
     }
-    setId(undefined)
   }
   return (
     <div className={'br-page br-view-' + view}>

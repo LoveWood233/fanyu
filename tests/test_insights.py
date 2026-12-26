@@ -289,6 +289,18 @@ def test_no_partial_replay_when_entry_time_is_unknown(app):
         assert "forecast_candidates" not in facts
 
 
+def test_first_order_after_a_quiet_week_does_not_change_earlier_report(app):
+    with app.app_context():
+        sales_fixture()
+        day = MOMENT.date()
+        run("DELETE FROM erp_buckets WHERE day>=?", ((day - 7 * DAY).isoformat(),))
+        end = rounded(MOMENT).replace(hour=10)
+        assert board(day, 7, MOMENT, until=end)["current"] is None
+        bucket(day, 600, 2, 1000, 1)
+        assert board(day, 7, MOMENT, until=end)["current"] is None
+        assert board(day, 7, MOMENT, until=end + timedelta(hours=2))["current"]["orders"] == 2
+
+
 def test_long_unused_database_shows_last_real_date_instead_of_zero(app):
     cli = admin_client(app)
     with app.app_context():

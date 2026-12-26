@@ -93,8 +93,9 @@ export function ManagementLinks() {
 
 export function DataBoard({ path }: { path: string }) {
   const now = useClock()
-  const [, section, dateArg, hourArg, span] = path.split('/')
+  const [, section, dateArg, hourArg, span, sourceId] = path.split('/')
   const snapshot = section === 'snapshot' && /^\d+$/.test(dateArg)
+  const reportId = snapshot ? dateArg : span === '2h' && /^\d+$/.test(sourceId) ? sourceId : ''
   const isErp = section === 'erp' || section === 'ledger' || snapshot
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateArg || '') ? dateArg : undefined
   const hour = /^(?:[0-9]|1[0-9]|2[0-3])$/.test(hourArg || '') ? Number(hourArg) : undefined
@@ -108,9 +109,9 @@ export function DataBoard({ path }: { path: string }) {
             </a>
             数据看板
           </h1>
-          <a href={snapshot ? '#analysis/' + dateArg : '#analysis'} className="primary">
+          <a href={reportId ? '#analysis/' + reportId : '#analysis'} className="primary">
             <Sparkles size={18} />
-            AI 经营分析
+            {reportId ? '返回该期报告' : 'AI 经营分析'}
           </a>
         </div>
         <div className="fy-dash-tabs">
