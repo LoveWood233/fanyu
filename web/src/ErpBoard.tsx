@@ -54,7 +54,7 @@ function value(key: Metric, n: number | null) {
   if (key === 'rate') return number(n) + '%'
   if (key === 'orders') return number(n) + ' 单'
   if (key === 'sales' && Math.abs(n) >= 10000) return number(n / 10000) + ' 万元'
-  return number(n) + ' 元'
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 }
 
 function Change({
@@ -192,21 +192,46 @@ function Trend({ series, metric }: { series: Point[]; metric: Metric }) {
   )
 }
 
+function periodSummary(series: Point[], metric: Metric) {
+  const dates = series.filter(
+    (p) =>
+      p.orders != null && (metric === 'orders' || (metric === 'rate' ? p.paid != null : p.sales != null)),
+  )
+  if (!dates.length) return '所选时段缺少可用记录。'
+  const days = dates.length + (dates.length === series.length ? ' 天' : ' 个有记录的日期')
+  const count = dates.reduce((sum, p) => sum + p.orders!, 0)
+  if (metric === 'orders') {
+    return days + '共 ' + number(count) + ' 单，日均 ' + number(count / dates.length) + ' 单。'
+  }
+  if (metric === 'rate') {
+    const paid = dates.reduce((sum, p) => sum + p.paid!, 0)
+    return count
+      ? days + '共 ' + number(paid) + ' 单标记已收款，占 ' + value('rate', (paid / count) * 100) + '。'
+      : '所选时段暂无销售单。'
+  }
+  const cents = dates.reduce((sum, p) => sum + Math.round(p.sales! * 100), 0)
+  if (metric === 'avg') {
+    return count
+      ? '按 ' + number(count) + ' 张金额完整的销售单计算，单均 ' + value('avg', cents / 100 / count) + '。'
+      : '所选时段暂无可计算的单均金额。'
+  }
+  const peak = dates.reduce((a, b) => (a.sales! > b.sales! ? a : b))
+  return (
+    days +
+    '合计 ' +
+    value('sales', cents / 100) +
+    (dates.length > 1 && peak.sales! > 0 ? '，' + short(peak.date) + ' 最高。' : '。')
+  )
+}
+
 function Notes({ data, metric }: { data: Report; metric: Metric }) {
   const note = data.notes[metric]
   if (!note?.summary && !note?.advice) {
-    const before = data.previous?.[metric]
-    const summary =
-      before != null
-        ? short(data.previous!.date) + ' 同期为 ' + value(metric, before)
-        : data.current?.[metric] == null
-          ? '当前数据不足，暂无法计算。'
-          : '暂无可比的同期数据。'
     return (
       <div className="erp-notes">
         <p>
           <b>数据摘要</b>
-          {summary}
+          {periodSummary(data.series, metric)}
         </p>
       </div>
     )
@@ -262,7 +287,7 @@ function Ledger({ data }: { data: Report }) {
       <section className="erp-panel">
         <div className="erp-row">
           <h3>每日销售与收款</h3>
-          <span>金额单位为元</span>
+          <span>日期从近到远 · 金额单位为元</span>
         </div>
         <table>
           <thead>
@@ -275,36 +300,39 @@ function Ledger({ data }: { data: Report }) {
               <th className="erp-wide">已收款单占比</th>
             </tr>
           </thead>
-          {data.series.map((p) => (
-            <tbody key={p.date} className={p.date === data.date ? 'erp-last' : ''}>
-              <tr>
-                <td>
-                  <span className="erp-wide">{short(p.date)}</span>
-                  <button
-                    className="erp-narrow"
-                    aria-expanded={open === p.date}
-                    aria-label={p.date + ' 单均金额和收款占比'}
-                    onClick={() => expand(open === p.date ? '' : p.date)}
-                  >
-                    {short(p.date)}
-                    <ChevronRight size={12} />
-                  </button>
-                </td>
-                <td>{number(p.sales)}</td>
-                <td>{number(p.orders)}</td>
-                <td className="erp-wide">{number(p.avg)}</td>
-                <td>{number(p.paid)}</td>
-                <td className="erp-wide">{value('rate', p.rate)}</td>
-              </tr>
-              {open === p.date && (
-                <tr className="erp-narrow">
-                  <td colSpan={4}>
-                    单均 {value('avg', p.avg)} · 已收款单占比 {value('rate', p.rate)}
+          {data.series
+            .slice()
+            .reverse()
+            .map((p) => (
+              <tbody key={p.date} className={p.date === data.date ? 'erp-last' : ''}>
+                <tr>
+                  <td>
+                    <span className="erp-wide">{short(p.date)}</span>
+                    <button
+                      className="erp-narrow"
+                      aria-expanded={open === p.date}
+                      aria-label={p.date + ' 单均金额和收款占比'}
+                      onClick={() => expand(open === p.date ? '' : p.date)}
+                    >
+                      {short(p.date)}
+                      <ChevronRight size={12} />
+                    </button>
                   </td>
+                  <td>{number(p.sales)}</td>
+                  <td>{number(p.orders)}</td>
+                  <td className="erp-wide">{number(p.avg)}</td>
+                  <td>{number(p.paid)}</td>
+                  <td className="erp-wide">{value('rate', p.rate)}</td>
                 </tr>
-              )}
-            </tbody>
-          ))}
+                {open === p.date && (
+                  <tr className="erp-narrow">
+                    <td colSpan={4}>
+                      单均 {value('avg', p.avg)} · 已收款单占比 {value('rate', p.rate)}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            ))}
         </table>
       </section>
       {!!data.stores.length && (
