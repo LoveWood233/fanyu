@@ -1,0 +1,258 @@
+"""Administrator web sessions only. The ERP account is never used by a request handler."""
+
+import json
+import re
+from datetime import date, datetime, time
+
+from flask import Blueprint, g, request
+
+from . import insight_ai as ai
+from .common import Problem, admin, data, field, require, web_only
+from .db import audit, one, query, run, transaction
+from .erp_insights import CHINA, HOUR, board, stamp, sync_state
+from .insight_worker import (
+    anonymized,
+    history_result,
+    iso,
+    media_summary,
+    rounded,
+    update_notes,
+)
+from .media_insights import media_stats
+
+bp = Blueprint("insights", __name__)
+MISSING_AI = "智能分析暂未连接，当前可查看统计和来源。"
+
+
+@bp.before_request
+def restrict():
+    admin()
+    web_only()
+
+
+def clock():
+    return datetime.now(CHINA)
+
+
+def identities():
+    return {r["id"]: r["name"] for r in query("SELECT id,name FROM users")}
+
+
+def day_arg(value, now):
+    if value in ("", None):
+        return now.date()
+    require(isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value), "请检查日期")
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise Problem("请检查日期") from None
+    require(date(1900, 1, 1) <= day <= now.date(), "请选择有效的历史日期")
+    return day
+
+
+@bp.get("/insights/media")
+def media():
+    now = clock()
+    raw = request.args.get("hour")
+    date_str = request.args.get("date")
+    span = request.args.get("span", "1")
+    require(span in ("1", "2"), "统计时长有误")
+    day = day_arg(date_str, now)
+    if raw is None and not date_str:
+        end = rounded(now)
+        start = end - int(span) * HOUR
+    elif raw in ("day", None):
+        start = datetime.combine(day, time.min, CHINA)
+        end = min(start + 24 * HOUR, now)
+    else:
+        if raw == "now":
+            raw = str(now.hour)
+        require(re.fullmatch(r"\d{1,2}", raw) and 0 <= int(raw) <= 23, "请选择有效时段")
+        start = datetime.combine(day, time(int(raw)), CHINA)
+        end = min(start + int(span) * HOUR, now)
+    require(start < end, "所选时段还未开始")
+    stats = media_stats(start, end)
+    cached = (
+        one(
+            "SELECT payload,generated_at,ai,facts FROM insight_reports WHERE kind='media' AND end_at=?",
+            (iso(end),),
+        )
+        if end - start == HOUR
+        else None
+    )
+    latest = one("SELECT created_at FROM items ORDER BY created_at DESC LIMIT 1")
+    activity = None
+    if latest:
+        dt = stamp(latest[0])
+        activity = dict(date=dt.date().isoformat(), hour=dt.hour)
+    summary = media_summary(stats)
+    matched = bool(
+        cached and cached["ai"] and json.loads(cached["facts"])["media"] == anonymized(stats)
+    )
+    if matched:
+        summary = ai.with_names(json.loads(cached["payload"])["summary"], identities())
+    stats.update(
+        summary=summary,
+        ai=matched,
+        generated_at=cached["generated_at"] if matched else None,
+        latest_activity=activity,
+    )
+    return stats
+
+
+def erp_response(args, now):
+    days = str(args.get("days", "7"))
+    require(days in ("7", "30", "90"), "请选择 7、30 或 90 天")
+    day = day_arg(args.get("date"), now)
+    result = board(day, int(days), now)
+    result["can_analyze"] = bool(
+        ai.configured() and result["status"] == "live" and result["current"]
+    )
+    return result
+
+
+@bp.get("/insights/erp")
+def erp():
+    rid = request.args.get("report")
+    if rid is not None:
+        require(re.fullmatch(r"[1-9]\d{0,17}", rid), "请选择有效报告")
+        report = one(
+            "SELECT end_at,facts FROM insight_reports WHERE id=? AND kind='business'", (int(rid),)
+        )
+        require(report, "找不到该期报告", 404)
+        snapshot = json.loads(report["facts"])["business"]
+        require(snapshot.get("current"), "这期报告没有销售快照。", 404)
+        return dict(
+            snapshot,
+            status="snapshot",
+            report_id=int(rid),
+            end=report["end_at"],
+            message="",
+            notes={},
+            generated_at=None,
+            latest=None,
+            can_analyze=False,
+        )
+    return erp_response(request.args, clock())
+
+
+@bp.post("/insights/erp/notes")
+def notes():
+    args, now = data(), clock()
+    dashboard = erp_response(args, now)
+    require(dashboard["can_analyze"], "当前没有可供分析的销售数据，或智能分析尚未连接。", 503)
+    try:
+        if update_notes(dashboard, now):
+            audit("erp_notes", dashboard["date"])
+    except ai.ServiceError:
+        raise Problem("智能分析暂时不可用，请稍后重试。", 503) from None
+    return erp_response(args, clock())
+
+
+@bp.get("/insights/overview")
+def overview():
+    row = one(
+        """SELECT payload,end_at,generated_at,ai FROM insight_reports
+           WHERE kind='business' ORDER BY end_at DESC LIMIT 1"""
+    )
+    now = clock()
+    state, status, _ = sync_state(now)
+    return dict(
+        latest=row["end_at"] if row else None,
+        generated_at=row["generated_at"] if row else None,
+        title=ai.with_names(json.loads(row["payload"])["title"], identities()) if row else "",
+        next_at=iso(rounded(now, 2) + 2 * HOUR),
+        ai=bool(row and row["ai"]),
+        erp_status=status,
+        erp_stamp=state["synced_at"] if state else None,
+    )
+
+
+def messages(report_id):
+    return [
+        dict(r)
+        for r in query(
+            """SELECT role,content,created_at FROM insight_messages
+           WHERE report_id=? AND user_id=? ORDER BY id DESC LIMIT 60""",
+            (report_id, g.user["id"]),
+        )[::-1]
+    ]
+
+
+@bp.get("/insights/report")
+def report():
+    now, names = clock(), identities()
+    requested = request.args.get("id")
+    if requested is not None:
+        require(re.fullmatch(r"[1-9]\d{0,17}", requested), "请选择有效报告")
+    cols = "id,end_at,generated_at,payload,ai,retrospective"
+    rows = query(
+        f"SELECT {cols} FROM insight_reports WHERE kind='business' ORDER BY end_at DESC LIMIT 180"
+    )
+    state, _, _ = sync_state(now)
+    history = [history_result(r, names, state) for r in rows]
+    current = history[0] if history else None
+    if requested is not None:
+        current = next((r for r in history if r["id"] == int(requested)), None)
+        if not current:
+            old = one(
+                f"SELECT {cols} FROM insight_reports WHERE kind='business' AND id=?",
+                (int(requested),),
+            )
+            require(old, "找不到该期报告", 404)
+            current = history_result(old, names, state)
+    available = bool(current and ai.configured())
+    return dict(
+        report=current,
+        history=history,
+        can_chat=available,
+        messages=messages(current["id"]) if current else [],
+        message=(
+            "首期分析正在准备，稍后刷新即可。" if not current else "" if available else MISSING_AI
+        ),
+    )
+
+
+@bp.post("/insights/chat")
+def chat():
+    obj = data()
+    rid = obj.get("report_id")
+    require(type(rid) is int and 0 < rid < 2**63, "请选择有效报告")
+    text = field(obj, "question", 1000, True)
+    require(not re.search(r"(?i)sk-[a-z0-9_-]{12,}", text), "请移除问题中的密钥后再发送")
+    row = one(
+        "SELECT facts,payload,end_at FROM insight_reports WHERE id=? AND kind='business'", (rid,)
+    )
+    require(row, "找不到该期报告", 404)
+    require(ai.configured(), MISSING_AI, 503)
+    uid = g.user["id"]
+    names = identities()
+    thread = messages(rid)
+    conversation = [
+        {"role": m["role"], "content": ai.redact_question(m["content"], names)}
+        for m in thread[-10:]
+    ]
+    conversation.append({"role": "user", "content": ai.redact_question(text, names)})
+    context = {
+        "end": row["end_at"],
+        "snapshot": json.loads(row["facts"]),
+        "report": json.loads(row["payload"]),
+        "conversation": conversation,
+    }
+    try:
+        answer, _ = ai.request_model(ai.CHAT_TASK, context, ai.obj(answer=ai.TEXT), tokens=3200)
+    except ai.ServiceError as exc:
+        if str(exc) == "http_429":
+            raise Problem("智能分析暂时繁忙，请稍后重试。", 429) from None
+        raise Problem("分析服务暂未返回回答，问题已保留，请稍后重试。", 503) from None
+    response = ai.with_names(answer["answer"], names)
+    require(response, "没有收到可用回答，请重试。", 502)
+    ts = iso(clock())
+    with transaction():
+        for role, content in (("user", text), ("assistant", response)):
+            run(
+                "INSERT INTO insight_messages(report_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)",
+                (rid, uid, role, content, ts),
+            )
+        audit("business_chat", rid)
+    return {"messages": messages(rid)}

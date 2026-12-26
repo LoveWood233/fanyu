@@ -1,0 +1,21 @@
+[Unit]
+Description=Generate Fanyu media and business reports
+Wants=network-online.target
+After=network-online.target fanyu-api.service fanyu-erp-sync.service
+
+[Service]
+Type=oneshot
+User=fanyu
+Group=fanyu
+WorkingDirectory=/srv/fanyu/app
+EnvironmentFile=/etc/fanyu/runtime.env
+EnvironmentFile=-/etc/fanyu/insights.env
+ExecStart=/srv/fanyu/venv/bin/python -m server.insight_worker --retry
+TimeoutStartSec=5min
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/fanyu/private

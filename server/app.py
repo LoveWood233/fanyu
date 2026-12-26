@@ -7,7 +7,7 @@ from flask import Flask, send_file
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import auth, items, uploads
+from . import auth, insights, items, uploads
 from .auth import bootstrap as bootstrap
 from .common import Problem, admin, web_only
 from .db import close_db, init_db
@@ -28,7 +28,7 @@ def create_app(data_dir=None, testing=False):
     app.teardown_appcontext(close_db)
     app.before_request(auth.authorize)
     app.after_request(auth.response_headers)
-    for bp in (auth.bp, items.bp, uploads.bp):
+    for bp in (auth.bp, items.bp, uploads.bp, insights.bp):
         app.register_blueprint(bp, url_prefix="/fy/api")
 
     @app.errorhandler(Problem)

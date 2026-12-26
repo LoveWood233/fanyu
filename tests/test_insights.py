@@ -1,0 +1,315 @@
+"""Independent, offline boundary checks. No provider responses are simulated here."""
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from server import auth, insights
+from server.app import bootstrap, create_app
+from server.db import init_db, one, run
+from server.erp_insights import CHINA, board, candidate_forecasts, interval_count
+from server.insight_ai import redact_question, with_names
+from server.insight_worker import generate, iso, rounded, work
+
+BASE = "/fy/api/insights"
+MOMENT = datetime(2026, 12, 26, 16, 1, tzinfo=CHINA)
+DAY = timedelta(days=1)
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(insights, "clock", lambda: MOMENT)
+    app = create_app(tmp_path, testing=True)
+    bootstrap(app, "boss", "local-tests-only", "QA-team")
+    return app
+
+
+def admin_client(app):
+    client = app.test_client()
+    sign = client.post(
+        "/fy/api/auth/login", json={"username": "boss", "password": "local-tests-only"}
+    )
+    assert sign.status_code == 200
+    return client
+
+
+def bucket(day, minute, count, amount, paid, store=1):
+    run(
+        "INSERT INTO erp_buckets VALUES (?,?,?,?,?,?,?)",
+        (day.isoformat(), store, minute, count, amount, paid, None),
+    )
+
+
+def sales_fixture():
+    today = MOMENT.date()
+    run(
+        "INSERT INTO erp_state(id,first_day,last_day,synced_at) VALUES(1,?,?,?)",
+        ((today - 119 * DAY).isoformat(), today.isoformat(), iso(MOMENT)),
+    )
+    # Distinct stores and variable volumes. The evening sale must not be in the 16:01 comparison.
+    for i in range(1, 120):
+        dt = today - i * DAY
+        bucket(dt, 301, 1, 36000, 1)
+        bucket(dt, 970, i, 12340 * i, i - 1)
+    bucket(today, 695, 2, 10106, 1)
+    bucket(today, 750, 1, 999, 1, store=3)
+
+
+def test_acl_and_invalid_requests(app):
+    user = app.test_client()
+    cli = admin_client(app)
+    paths = [
+        ("/overview", "GET"),
+        ("/media", "GET"),
+        ("/erp", "GET"),
+        ("/report", "GET"),
+        ("/chat", "POST"),
+        ("/erp/notes", "POST"),
+    ]
+    for route, verb in paths:
+        assert user.open(BASE + route, method=verb, json={}).status_code == 401
+    assert (
+        user.post(
+            "/fy/api/auth/register",
+            json={
+                "username": "helper",
+                "password": "staff-tests-only",
+                "name": "员工",
+                "invite": "QA-team",
+            },
+        ).status_code
+        == 200
+    )
+    key = "offline-client-token"
+    with app.app_context():
+        run(
+            "INSERT INTO tokens(user_id,digest,name,created_at) VALUES(?,?,?,?)",
+            (1, auth.digest(key), "studio", iso(MOMENT)),
+        )
+    for route, verb in paths:
+        assert user.open(BASE + route, method=verb, json={}).status_code == 403
+        assert (
+            cli.open(
+                BASE + route, method=verb, json={}, headers={"Authorization": "Bearer " + key}
+            ).status_code
+            == 403
+        )
+    for path in (
+        "/erp?days=900",
+        "/erp?date=1900-02-31",
+        "/erp?date=2027-01-01",
+        "/media?date=0001-01-01",
+        "/media?hour=-1",
+        "/media?hour=23",
+        "/media?span=9",
+        "/report?id=0",
+    ):
+        assert cli.get(BASE + path).status_code == 400
+    assert cli.post(BASE + "/chat", json={"report_id": True, "question": "?"}).status_code == 400
+    assert (
+        cli.post(
+            BASE + "/chat",
+            json={"report_id": 1, "question": "?"},
+            headers={
+                "Origin": "https://outside.invalid",
+            },
+        ).status_code
+        == 403
+    )
+
+
+def test_empty_and_stale_never_fabricate_sales(app):
+    cli = admin_client(app)
+    r = cli.get(BASE + "/erp").get_json()
+    assert r["status"] == "unavailable" and r["current"] is None and not r["series"]
+    with app.app_context():
+        sales_fixture()
+        run("UPDATE erp_state SET error='connection interrupted'")
+    result = cli.get(BASE + "/erp").get_json()
+    assert result["status"] == "stale" and not result["can_analyze"]
+    assert result["current"]["orders"] == 3 and "interrupted" not in result["message"]
+    assert cli.post(BASE + "/erp/notes", json={}).status_code == 503
+
+
+def test_period_comparison_is_weighted_and_not_a_full_day(app):
+    with app.app_context():
+        sales_fixture()
+        today = MOMENT.date()
+        live = board(today, 7, MOMENT)
+        assert live["previous"]["orders"] == 1
+        assert live["current"]["orders"] == 3
+        assert live["current"]["sales"] == 111.05
+        assert live["current"]["avg"] == 37.02
+        assert live["current"]["rate"] == 66.67
+        assert live["current"]["received"] is None
+        assert [s["orders"] for s in live["stores"]] == [2, 1]
+        for days in (7, 30, 90):
+            report = board(today - DAY, days, MOMENT)
+            assert len(report["series"]) == days
+            assert [r["orders"] for r in report["series"]] == list(range(days + 1, 1, -1))
+            assert report["previous"]["orders"] == 9
+            expected_cents = sum(36000 + i * 12340 for i in range(1, days + 1))
+            assert sum(round(x["sales"] * 100) for x in report["series"]) == expected_cents
+        assert board(today - 180 * DAY, 7, MOMENT)["current"] is None
+        bucket(today - DAY, -1, 1, None, 0)
+        not_comparable = board(today, 7, MOMENT)
+        assert not_comparable["series"][-2]["orders"] is None
+        assert board(today - DAY, 7, MOMENT)["current"]["sales"] is None
+
+
+def test_two_hour_history_uses_prior_weeks_only(app):
+    with app.app_context():
+        sales_fixture()
+        at = rounded(MOMENT, 2)
+        candidates = candidate_forecasts(at, MOMENT)
+        assert candidates["bands"] == {"history": [7, 56], "recent": [7, 28]}
+        assert [x["value"] for x in candidates["samples"]] == [7, 14, 21, 28, 35, 42, 49, 56]
+        assert all(x["at"] <= iso(at) for x in candidates["series"])
+        state = one("SELECT * FROM erp_state")
+        assert interval_count(at, state) is None
+        assert interval_count(at - 7 * DAY, state) == 7
+        assert candidate_forecasts(at - 2 * DAY, MOMENT) is None
+        run("UPDATE erp_state SET error='sync error'")
+        assert candidate_forecasts(at, MOMENT) is None
+
+
+def test_hour_rollover_and_real_report_selection(app):
+    cli = admin_client(app)
+    with app.app_context():
+        # 23:59 and 00:00 in Beijing belong to two separate days.
+        for k, stamp in enumerate(("2026-12-25T15:59:59+00:00", "2026-12-25T16:00:00+00:00")):
+            run(
+                "INSERT INTO items(user_id,kind,title,created_at,file_key) VALUES(1,'image',?,?,?)",
+                (f"内部素材{k}", stamp, f"test-{k}"),
+            )
+        init_db(Path(app.config["DATA"]))
+        at = MOMENT.replace(hour=0, minute=0)
+        assert work(MOMENT, at) == {"media": "unconfigured", "business": "unconfigured"}
+        assert work(MOMENT, at) == {"media": "cached", "business": "cached"}
+        work(MOMENT)
+        assert one("SELECT COUNT(*) FROM insight_reports")[0] == 4
+        assert one("PRAGMA foreign_key_check") is None
+        assert "内部素材" not in json.dumps(
+            [dict(r) for r in insights.query("SELECT facts,payload FROM insight_reports")],
+            ensure_ascii=False,
+        )
+        with pytest.raises(ValueError):
+            generate("business", at + timedelta(hours=1), MOMENT)
+    yesterday = cli.get(BASE + "/media?date=2026-12-25&hour=23").get_json()
+    assert yesterday["total"] == 1 and yesterday["participants"] == 0
+    assert yesterday["latest_activity"] == {"date": "2026-12-26", "hour": 0}
+    assert cli.get(BASE + "/media?date=2026-12-26&hour=day").get_json()["total"] == 1
+    assert cli.get(BASE + "/media?date=2026-12-25&hour=22&span=2").get_json()["total"] == 1
+    basic = cli.get(BASE + "/report").get_json()
+    assert not basic["can_chat"] and len(basic["history"]) == 2
+    older = basic["history"][1]
+    assert older["retrospective"] and not older["ai"] and not older["forecast"]
+    assert cli.get(BASE + "/report?id=" + str(older["id"])).get_json()["report"] == older
+    assert (
+        cli.post(
+            BASE + "/chat", json={"report_id": older["id"], "question": "有多少成片？"}
+        ).status_code
+        == 503
+    )
+    with app.app_context():
+        assert one("SELECT count(*) FROM insight_messages")[0] == 0
+
+
+def test_private_conversations_are_scoped_even_for_admins(app):
+    with app.app_context():
+        work(MOMENT)
+        rid = one("SELECT id FROM insight_reports WHERE kind='business'")[0]
+        other_id = auth.add_user(
+            "second",
+            auth.generate_password_hash("other-test-pass"),
+            "二号管理员",
+            "",
+            "admin",
+            auth.new_code(),
+        )
+        run(
+            "INSERT INTO insight_messages(report_id,user_id,role,content,created_at) VALUES(?,?,?,?,?)",
+            (rid, other_id, "user", "限本人查看", iso(MOMENT)),
+        )
+    assert admin_client(app).get(BASE + "/report").get_json()["messages"] == []
+    other = app.test_client()
+    other.post("/fy/api/auth/login", json={"username": "second", "password": "other-test-pass"})
+    assert other.get(BASE + "/report").get_json()["messages"][0]["content"] == "限本人查看"
+    assert (
+        redact_question("小李的 13800000000 和 mail@example.org", {42: "小李"})
+        == "U42的 （已隐藏） 和 （已隐藏）"
+    )
+    assert with_names("U42上传 3 份", {42: "小李"}) == "小李上传 3 份"
+
+
+def test_no_partial_replay_when_entry_time_is_unknown(app):
+    with app.app_context():
+        sales_fixture()
+        today = MOMENT.date()
+        bucket(today, -1, 1, 4000, 0)
+        live = board(today, 7, MOMENT)
+        assert live["current"]["orders"] == 4 and live["previous"] is None
+        historical = board(today, 7, MOMENT, until=rounded(MOMENT, 2))
+        assert historical["current"] is None
+        assert "录入时刻不完整" in historical["message"]
+        generate("business", rounded(MOMENT, 2), MOMENT)
+        facts = json.loads(one("SELECT facts FROM insight_reports")[0])
+        assert facts["business"] == {"status": "unavailable"}
+        assert "forecast_candidates" not in facts
+
+
+def test_long_unused_database_shows_last_real_date_instead_of_zero(app):
+    cli = admin_client(app)
+    with app.app_context():
+        sales_fixture()
+        anchor = (MOMENT.date() - 80 * DAY).isoformat()
+        run("DELETE FROM erp_buckets WHERE day>?", (anchor,))
+    snapshot = cli.get(BASE + "/erp").get_json()
+    assert snapshot["latest"] == anchor and snapshot["current"] is None
+    assert snapshot["status"] == "quiet" and not snapshot["can_analyze"]
+    assert cli.get(BASE + "/overview").get_json()["erp_status"] == "quiet"
+    previous = cli.get(BASE + "/erp?date=" + anchor).get_json()
+    assert previous["current"]["orders"] == 81 and previous["status"] == "live"
+
+
+def test_archived_drilldown_and_replay_do_not_use_later_sales(app):
+    cli = admin_client(app)
+    with app.app_context():
+        sales_fixture()
+        end = rounded(MOMENT, 2) - DAY
+        generate("business", end, MOMENT, replay=True)
+        row = one("SELECT id,facts FROM insight_reports")
+        info = json.loads(row["facts"])
+        assert info["business"]["current"]["orders"] == 1
+        assert info["forecast_candidates"]["bands"]["recent"] == [8, 29]
+        assert "actual" not in info["forecast_candidates"]
+        bucket(end.date(), end.hour * 60 + 5, 123, 10000, 123)
+        bucket(end.date(), 793, 11, 3000, 0)
+    page = cli.get(BASE + "/report").get_json()["report"]
+    assert page["actual"] == 124 and page["forecast"] is None
+    frozen = cli.get(BASE + "/erp?report=" + str(row["id"])).get_json()
+    assert frozen["status"] == "snapshot" and frozen["current"]["orders"] == 1
+    assert not frozen["can_analyze"] and frozen["end"] == iso(end)
+    updated = cli.get(BASE + "/erp?date=" + end.date().isoformat()).get_json()
+    assert updated["current"]["orders"] == 136
+    assert cli.get(BASE + "/erp?report=0").status_code == 400
+    assert cli.get(BASE + "/erp?report=98765").status_code == 404
+
+
+def test_notes_match_all_dates_stores_and_period(app):
+    from server.erp_insights import note_values
+
+    with app.app_context():
+        sales_fixture()
+        day = MOMENT.date()
+        current = board(day, 7, MOMENT)
+        assert note_values(current) != note_values(board(day, 30, MOMENT))
+        bucket(day - DAY, 900, 5, 2000, 5)
+        assert note_values(current) != note_values(board(day, 7, MOMENT))
+        newer = board(day, 7, MOMENT)
+        run("UPDATE erp_buckets SET store=123 WHERE day=?", (day.isoformat(),))
+        assert newer["current"] == board(day, 7, MOMENT)["current"]
+        assert note_values(newer) != note_values(board(day, 7, MOMENT))

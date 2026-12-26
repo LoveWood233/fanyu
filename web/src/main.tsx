@@ -1,3 +1,6 @@
+import './style.css'
+import { DataBoard } from './Insights'
+import BusinessReport from './BusinessReport'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -16,7 +19,6 @@ import Upload from './Upload'
 import Details from './Details'
 import { Account, ManageMember } from './Account'
 import { Home, Team, Library } from './Library'
-import './style.css'
 
 function RestoredMember({ id }: { id: string }) {
   const { data, error, retry } = useLoad<Person>('/users/' + id)
@@ -68,8 +70,10 @@ function Workspace({ user, logout }: { user: Person; logout: () => void }) {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
   useEffect(() => {
-    document.title = selected.label + ' · 方育素材中心'
-  }, [selected.label])
+    const label = admin && page === 'insights' ? '数据看板' :
+      admin && page === 'analysis' ? 'AI 经营分析' : selected.label
+    document.title = label + ' · 方育素材中心'
+  }, [selected.label, admin, page])
   function open(id: number) {
     create(undefined)
     setStack((s) => [...s, id])
@@ -80,7 +84,11 @@ function Workspace({ user, logout }: { user: Person; logout: () => void }) {
   }
   const filter = arg === 'media' || arg === 'inspiration' ? arg : 'all'
   const pageView =
-    selected.id === 'library' ? (
+    admin && page === 'insights' ? (
+      <DataBoard path={path} />
+    ) : admin && page === 'analysis' ? (
+      <BusinessReport key={path} initialId={/^\d+$/.test(arg) ? Number(arg) : undefined} />
+    ) : selected.id === 'library' ? (
       <Library key={path} initial={filter} />
     ) : selected.id === 'works' ? (
       <Library key="works" works />

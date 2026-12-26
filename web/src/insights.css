@@ -1,0 +1,228 @@
+.fy-dash-links,
+.fy-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.fy-dash-links .panel {
+  padding: 20px 22px;
+}
+.fy-dash-links small,
+.fy-dash small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.fy-dash-links .section-head {
+  margin-bottom: 14px;
+}
+.fy-shortcuts {
+  gap: 12px;
+}
+.fy-shortcuts a {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 83px;
+  background: #edf2ff;
+  color: var(--blue);
+  padding: 14px 12px;
+  border-radius: 14px;
+}
+.fy-shortcuts a + a {
+  background: #e3f6f4;
+  color: #068979;
+}
+.fy-shortcuts b {
+  color: var(--dark);
+  font-size: 15px;
+}
+.fy-shortcuts small {
+  grid-column: 1/-1;
+  color: #526582;
+}
+.fy-shortcuts a:hover,
+.fy-report-entry:hover {
+  filter: brightness(0.985);
+}
+.fy-report-entry {
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(115deg, #edf3ff, #dfe9ff);
+  border-color: #dce6ff;
+}
+.fy-report-entry h2,
+.fy-report-foot b,
+.fy-dash h1 {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.fy-report-entry h2,
+.fy-report-foot b {
+  color: var(--blue);
+}
+.fy-report-entry strong {
+  margin-block: auto;
+  font-size: 18px;
+  line-height: 1.5;
+}
+.fy-report-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+.fy-report-foot b {
+  gap: 4px;
+  font-size: 14px;
+}
+.fy-report-entry small {
+  color: #52658b;
+}
+.shell main:has(> .fy-dash) {
+  max-width: 1190px;
+}
+.fy-dash > header {
+  margin-bottom: 21px;
+}
+.fy-dash h1 a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 44px;
+  margin-left: -5px;
+}
+.fy-dash-tabs {
+  margin-top: 14px;
+  padding: 0 4px;
+  display: flex;
+  gap: 32px;
+  align-items: center;
+  border-bottom: 1px solid #dbe2f0;
+}
+.fy-dash-tabs a {
+  padding: 11px 4px;
+  border-bottom: 3px solid transparent;
+  color: #556682;
+  font-size: 17px;
+  font-weight: 580;
+}
+.fy-dash-tabs a[aria-current] {
+  color: var(--blue);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.fy-dash-tabs small {
+  margin-left: auto;
+}
+@media (max-width: 900px) {
+  .fy-dash-links {
+    gap: 12px;
+  }
+  .fy-dash-links .panel {
+    padding: 16px 15px;
+  }
+  .fy-shortcuts a {
+    gap: 5px;
+    padding: 12px 8px;
+  }
+  .fy-shortcuts b {
+    font-size: 14px;
+  }
+}
+@media (max-width: 790px) {
+  .fy-dash-links {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .fy-dash-links .section-head {
+    margin-bottom: 10px;
+  }
+  .fy-shortcuts a {
+    min-height: 46px;
+    padding: 10px 12px;
+    gap: 9px;
+  }
+  .fy-shortcuts small {
+    display: none;
+  }
+  .fy-report-entry strong {
+    font-size: 17px;
+  }
+  .fy-report-foot {
+    margin-top: 12px;
+  }
+  .fy-dash-links small,
+  .fy-dash-tabs small {
+    font-size: 12px;
+  }
+  .fy-dash > header {
+    margin-bottom: 15px;
+  }
+  .fy-dash .titlebar {
+    padding: 0;
+    gap: 4px;
+  }
+  .fy-dash h1 {
+    gap: 4px;
+  }
+  .fy-dash h1 a {
+    width: 36px;
+  }
+  .fy-dash .titlebar > .primary {
+    padding: 10px 13px;
+    font-size: 14px;
+    min-height: 41px;
+    gap: 6px;
+  }
+  .fy-dash-tabs {
+    margin-top: 7px;
+    gap: 21px;
+    padding: 0 2px;
+  }
+  .fy-dash-tabs a {
+    font-size: 16px;
+    padding: 11px 1px;
+  }
+  .fy-report-foot b {
+    font-size: 13px;
+  }
+}
+@media (max-width: 375px) {
+  .fy-dash-links .panel {
+    padding: 13px 12px;
+  }
+  .fy-shortcuts {
+    gap: 7px;
+  }
+  .fy-shortcuts a {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .fy-shortcuts a svg:first-child {
+    width: 17px;
+  }
+  .fy-shortcuts b {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .fy-dash-tabs {
+    gap: 14px;
+  }
+  .fy-dash-tabs a {
+    font-size: 15px;
+  }
+  .fy-dash-tabs small {
+    font-size: 11px;
+  }
+  .fy-dash .titlebar > .primary {
+    padding-inline: 10px;
+  }
+  .fy-dash .titlebar h1 {
+    font-size: 20px;
+  }
+}

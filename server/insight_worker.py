@@ -1,0 +1,296 @@
+"""Generate the last completed hour and the last completed two-hour brief, Beijing time."""
+
+import argparse
+import json
+import sys
+from datetime import datetime, timedelta
+
+from . import insight_ai as ai
+from .db import one, run, transaction
+from .erp_insights import (
+    CHINA,
+    HOUR,
+    board,
+    candidate_forecasts,
+    facts_for_board,
+    interval_count,
+    note_values,
+    stamp,
+)
+from .media_insights import media_facts, media_stats
+
+
+def iso(dt):
+    return dt.astimezone(CHINA).isoformat(timespec="seconds")
+
+
+def pack(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def rounded(now, hours=1):
+    return now.replace(hour=now.hour - now.hour % hours, minute=0, second=0, microsecond=0)
+
+
+def media_summary(stats, *, names=True):
+    def who(person):
+        return person["name"] if names else "U" + str(person["id"])
+
+    parts = [
+        f"当前启用员工 {stats['employees']} 人，本时段 {stats['participants']} 名员工上传 "
+        f"{stats['employee_total']} 份素材"
+    ]
+    admin_n = stats["total"] - stats["employee_total"]
+    if admin_n:
+        parts.append(f"管理员另上传 {admin_n} 份")
+    if stats["people"]:
+        names_and_counts = [f"{who(p)} {p['total']} 份" for p in stats["people"][:5]]
+        if len(stats["people"]) > 5:
+            names_and_counts.append(f"另有 {len(stats['people']) - 5} 人")
+        parts.append("、".join(names_and_counts))
+    owners = {}
+    for item in stats["works"]:
+        key = item["name"] if names else "U" + str(item["user_id"])
+        owners[key] = owners.get(key, 0) + 1
+    if owners:
+        parts.append("、".join(f"{k} 入库 {n} 条成片" for k, n in list(owners.items())[:5]))
+    else:
+        parts.append("没有新入库成片")
+    if stats["ideas"] or stats["douyin"]:
+        parts.append(f"新增 {stats['ideas']} 条创意和 {stats['douyin']} 条视频推荐")
+    return "。".join(parts) + "。"
+
+
+def anonymized(stats):
+    facts = media_facts(stats)
+    # The stored work view counter is lifetime. Only use time-bounded play events here.
+    for p in facts["people"]:
+        p["id"] = "U" + str(p["id"])
+    for upload in facts["uploads"]:
+        upload["user_id"] = "U" + str(upload["user_id"])
+    for work in facts["works"]:
+        work.pop("views", None)
+        work["user_id"] = "U" + str(work["user_id"])
+        for ref in work["sources"]:
+            ref["user_id"] = "U" + str(ref["user_id"])
+    facts.update(start=stats["start"], end=stats["end"])
+    return facts
+
+
+def overview_facts(start, end):
+    stats = media_stats(start, end)
+    facts = {"media": anonymized(stats)}
+    if end - start > HOUR:
+        prev = media_facts(media_stats(start - (end - start), start))
+        facts["previous_media"] = {k: v for k, v in prev.items() if isinstance(v, int)}
+    return stats, facts
+
+
+def update_notes(snapshot, now):
+    """Reuse an analysis only while its displayed inputs still agree."""
+    if not snapshot["current"] or snapshot["status"] != "live" or snapshot["notes"]:
+        return False
+    if not ai.configured():
+        raise ai.ServiceError("unconfigured")
+    notes, reference = ai.request_model(ai.ERP_TASK, facts_for_board(snapshot), ai.NOTES_SCHEMA)
+    if not all(note["summary"] and note["advice"] for note in notes.values()):
+        raise ai.ServiceError("format")
+    for obj in notes.values():
+        obj["ai"] = True
+    run(
+        """INSERT INTO insight_notes(day,days,generated_at,as_of,payload,api_ref) VALUES(?,?,?,?,?,?)
+           ON CONFLICT(day,days) DO UPDATE SET generated_at=excluded.generated_at,
+           as_of=excluded.as_of,payload=excluded.payload,api_ref=excluded.api_ref
+           WHERE excluded.as_of>=insight_notes.as_of""",
+        (
+            snapshot["date"],
+            snapshot["days"],
+            iso(now),
+            snapshot["as_of"],
+            pack({"values": note_values(snapshot), "notes": notes}),
+            reference,
+        ),
+    )
+    return True
+
+
+def _business(end, now, facts, stats, retrospective):
+    day = (end - timedelta(seconds=1)).date()
+    overview = board(day, 30, now, until=end)
+    valid = overview["current"] is not None and overview["status"] == "live"
+    forecast = None
+    if valid:
+        facts["business"] = facts_for_board(overview)
+        forecast = candidate_forecasts(end, now, replay=retrospective)
+        if forecast:
+            facts["forecast_candidates"] = forecast
+    else:
+        facts["business"] = {"status": "unavailable"}
+    media = (
+        f"{stats['start'][11:16]}–{stats['end'][11:16]}，"
+        f"{len(stats['people'])} 人上传 {stats['total']} 份素材，"
+        f"入库 {len(stats['works'])} 条成片，站内播放 {stats['plays']} 次。"
+    )
+    result = dict(
+        title=f"{stats['total']} 份素材，{len(stats['works'])} 条新成片",
+        summary="本期仅显示已核对的统计数据。",
+        media=media,
+        erp_date=day.isoformat() if valid else None,
+        advice="",
+        forecast=None,
+        erp_status=(
+            f"销售数据按单据日期统计，最近同步 {stamp(overview['as_of']):%m/%d %H:%M}。"
+            if valid
+            else "本期没有可用的销售快照，未计算销售变化和预测。"
+        ),
+        suggestions=["本期哪些员工提交了素材？", "有哪些新成片，引用了谁的素材？"],
+    )
+    if valid:
+        current = overview["current"]
+        result["title"] = f"当日累计 {current['orders']} 张销售单"
+        result["summary"] = f"其中 {current['paid']} 张标记为已收款。"
+        if current["sales"] is not None:
+            result["summary"] += f"销售额 {current['sales']:,.2f} 元，未扣退货。"
+    return result, forecast
+
+
+def forecast_result(candidates, response):
+    key = response["band"]
+    if key == "none" or not candidates:
+        return None
+    low, high = candidates["bands"][key]
+    count = 4 if key == "recent" else len(candidates["samples"])
+    return dict(
+        low=low,
+        high=high,
+        actual=None,
+        series=candidates["series"],
+        method=f"AI 选取最近 {count} 个同星期、同时段的历史单量范围。"
+        + response["forecast_reason"]
+        + " 仅供参考。",
+    )
+
+
+def generate(kind, end, now, *, replay=False, retry=False):
+    hours = 1 if kind == "media" else 2
+    if end > now or end != rounded(end, hours):
+        raise ValueError("只能统计已经结束的整点时段")
+    old = one("SELECT id,ai,error FROM insight_reports WHERE kind=? AND end_at=?", (kind, iso(end)))
+    if old and (old["ai"] or not ai.configured() or not retry):
+        return "cached"
+    retrospective = replay or now - end > timedelta(minutes=15)
+    start = end - hours * HOUR
+    stats, facts = overview_facts(start, end)
+    facts["retrospective"] = retrospective
+    if kind == "media":
+        result = {"summary": media_summary(stats, names=False)}
+    else:
+        result, forecast = _business(end, now, facts, stats, retrospective)
+    ref = failure = None
+    try:
+        if kind == "media":
+            model, ref = ai.request_model(ai.MEDIA_TASK, facts, ai.MEDIA_SCHEMA)
+            if not model["summary"]:
+                raise ai.ServiceError("format")
+            result["summary"] = model["summary"]
+        else:
+            model, ref = ai.request_model(ai.BUSINESS_TASK, facts, ai.BUSINESS_SCHEMA)
+            if not model["title"] or not model["summary"]:
+                raise ai.ServiceError("format")
+            result.update(
+                title=model["title"],
+                summary=model["summary"],
+                advice=model["advice"],
+                suggestions=model["questions"][:3],
+                forecast=forecast_result(forecast, model),
+            )
+    except ai.ServiceError as e:
+        ref, failure = None, str(e)
+    with transaction():
+        # Never overwrite a successful archived result, including during concurrent retries.
+        run(
+            """INSERT INTO insight_reports
+                (kind,end_at,generated_at,facts,payload,ai,retrospective,error,api_ref)
+               VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,end_at) DO UPDATE SET
+                generated_at=excluded.generated_at,facts=excluded.facts,payload=excluded.payload,
+                ai=excluded.ai,retrospective=excluded.retrospective,error=excluded.error,
+                api_ref=excluded.api_ref WHERE insight_reports.ai=0""",
+            (
+                kind,
+                iso(end),
+                iso(now),
+                pack(facts),
+                pack(result),
+                int(bool(ref)),
+                int(retrospective),
+                failure,
+                ref,
+            ),
+        )
+    return "completed" if ref else failure
+
+
+def history_result(row, identities, state):
+    result = json.loads(row["payload"])
+    end = stamp(row["end_at"])
+    start = end - 2 * HOUR
+    result["actual"] = interval_count(end, state)
+    if result["forecast"]:
+        result["forecast"]["actual"] = result["actual"]
+    for key in ("title", "summary", "advice", "media"):
+        result[key] = ai.with_names(result[key], identities)
+    result["suggestions"] = [ai.with_names(q, identities) for q in result["suggestions"]]
+    result.update(
+        id=row["id"],
+        start=iso(start),
+        end=row["end_at"],
+        next_at=iso(end + 2 * HOUR),
+        generated_at=row["generated_at"],
+        ai=bool(row["ai"]),
+        retrospective=bool(row["retrospective"]),
+        media_date=start.date().isoformat(),
+        media_hour=start.hour,
+    )
+    return result
+
+
+def work(now, at=None, kind=None, retry=False):
+    status = {}
+    for name, n in (("media", 1), ("business", 2)):
+        if kind and kind != name:
+            continue
+        end = rounded(now, n) if at is None else at
+        status[name] = generate(name, end, now, replay=at is not None, retry=retry)
+    if not kind or kind == "business":
+        day = (at - timedelta(seconds=1)).date() if at else now.date()
+        try:
+            snapshot = board(day, 7, now)
+            if update_notes(snapshot, now):
+                status["notes"] = "completed"
+        except ai.ServiceError as exc:
+            status["notes"] = str(exc)
+    return status
+
+
+def main():
+    from .app import create_app
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--at", type=datetime.fromisoformat, help="复盘的结束时点，北京时间整点")
+    p.add_argument("--kind", choices=("media", "business"))
+    p.add_argument("--retry", action="store_true", help="只重试没有成功生成的报告")
+    args = p.parse_args()
+    now = datetime.now(CHINA)
+    at = args.at
+    if at:
+        at = at.astimezone(CHINA) if at.tzinfo else at.replace(tzinfo=CHINA)
+        if at > now or rounded(at, 1 if args.kind == "media" else 2) != at:
+            p.error("复盘只能选择已结束的整点，经营分析请选择偶数整点")
+    with create_app().app_context():
+        status = work(now, at, args.kind, args.retry)
+    print(pack(status))
+    return int(any(v not in {"cached", "completed", "unconfigured"} for v in status.values()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

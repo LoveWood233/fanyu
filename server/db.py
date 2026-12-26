@@ -26,6 +26,11 @@ def init_db(root):
     try:
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             db.executescript(Path(__file__).with_name("schema.sql").read_text())
+        # Reporting does not advance the media and storage migration version.
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='insight_reports'"
+        ).fetchone():
+            db.executescript(Path(__file__).with_name("insights.sql").read_text())
         if db.execute("PRAGMA user_version").fetchone()[0] == 1:
             db.executescript(Path(__file__).with_name("index_media.sql").read_text())
         if db.execute("PRAGMA user_version").fetchone()[0] == 2:

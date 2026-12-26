@@ -1,0 +1,21 @@
+[Unit]
+Description=Refresh Fanyu retail aggregates from SQL Server
+Wants=network-online.target
+After=network-online.target fanyu-api.service
+
+[Service]
+Type=oneshot
+User=fanyu
+Group=fanyu
+WorkingDirectory=/srv/fanyu/app
+EnvironmentFile=/etc/fanyu/runtime.env
+EnvironmentFile=/etc/fanyu/erp.env
+ExecStart=/srv/fanyu/erp/bin/python -m server.erp_sync
+TimeoutStartSec=10min
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/fanyu/private

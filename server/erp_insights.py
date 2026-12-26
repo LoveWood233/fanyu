@@ -1,0 +1,266 @@
+"""Read the local, aggregated sales cache. No SQL Server credentials in the web process."""
+
+import json
+from datetime import date, datetime, timedelta
+from statistics import median
+
+from .db import one, query
+from .media_insights import CHINA
+
+DAY = timedelta(days=1)
+HOUR = timedelta(hours=1)
+BASIS = "按单据日期统计已审核、未作废的销售类收款单，未扣退货。已收款按单据标记统计。"
+METRICS = ("sales", "orders", "avg", "rate")
+TOTALS = """SUM(orders) orders, SUM(paid) paid,
+       CASE WHEN count(*)=count(sales_cents) THEN sum(sales_cents) END cents,
+       CASE WHEN count(*)=count(received_cents) THEN sum(received_cents) END received"""
+
+
+def money(cents):
+    return None if cents is None else cents / 100
+
+
+def point(day, row, known=True):
+    if not known:
+        return dict.fromkeys((*METRICS, "paid", "received")) | {"date": day}
+    n = row["orders"] if row else 0
+    paid = row["paid"] if row else 0
+    sales = money(row["cents"]) if row else 0
+    return dict(
+        date=day,
+        orders=n,
+        sales=sales,
+        paid=paid,
+        received=money(row["received"]) if row else 0,
+        avg=round(sales / n, 2) if n and sales is not None else None,
+        rate=round(100 * paid / n, 2) if n else None,
+    )
+
+
+def stamp(value):
+    return datetime.fromisoformat(value).astimezone(CHINA)
+
+
+def sync_state(now):
+    state = one("SELECT * FROM erp_state WHERE id=1")
+    if not state or not state["synced_at"]:
+        return state, "unavailable", "尚未取得销售数据，连接恢复后会自动更新。"
+    if state["error"] or now - stamp(state["synced_at"]) > timedelta(minutes=5):
+        return state, "stale", "同步延迟，显示最近一次成功取得的数据。"
+    latest = one("SELECT max(day) FROM erp_buckets")[0]
+    if not latest or latest <= (now.date() - 7 * DAY).isoformat():
+        return state, "quiet", "最近 7 天未查到销售单，请核对营业日期和数据来源。"
+    return state, "live", ""
+
+
+def _stores(today, week, cutoff, compare):
+    rows = query(
+        f"""SELECT day,store,{TOTALS} FROM erp_buckets
+            WHERE day IN (?,?) AND (?=1440 OR (minute>=0 AND minute<?))
+            GROUP BY day,store""",
+        (today, week, cutoff, cutoff),
+    )
+    stores = {}
+    for r in rows:
+        if not compare and r["day"] != today:
+            continue
+        sid = r["store"]
+        data = stores.setdefault(
+            sid,
+            dict(
+                label=f"门店 {sid}" if sid > 0 else f"未分配门店（{sid}）",
+                sales=0,
+                orders=0,
+                paid=0,
+                previous_orders=0 if compare else None,
+                previous_sales=0 if compare else None,
+            ),
+        )
+        if r["day"] == today:
+            data.update(sales=money(r["cents"]), orders=r["orders"], paid=r["paid"])
+        else:
+            data.update(previous_sales=money(r["cents"]), previous_orders=r["orders"])
+    return sorted(stores.values(), key=lambda x: (-x["orders"], x["label"]))
+
+
+def has_recent_orders(day):
+    return (
+        one(
+            "SELECT 1 FROM erp_buckets WHERE day BETWEEN ? AND ? LIMIT 1",
+            ((day - 6 * DAY).isoformat(), day.isoformat()),
+        )
+        is not None
+    )
+
+
+def board(day: date, days: int, now: datetime, until: datetime | None = None):
+    """A date selects a full day. Current and report days can use a matched entry-time cutoff."""
+    state, status, message = sync_state(now)
+    today, week = day.isoformat(), (day - 7 * DAY).isoformat()
+    output = dict(
+        as_of=state["synced_at"] if state else None,
+        status=status,
+        message=message,
+        date=today,
+        days=days,
+        earliest=None,
+        latest=None,
+        basis=BASIS,
+        comparison="暂无可比数据",
+        current=None,
+        previous=None,
+        series=[],
+        notes={},
+        generated_at=None,
+        stores=[],
+    )
+    if status == "unavailable":
+        return output
+
+    first, last = state["first_day"], state["last_day"]
+    sync = stamp(state["synced_at"])
+    last_real = one("SELECT max(day) FROM erp_buckets")[0]
+    output.update(earliest=first, latest=last_real)
+    if today < first or today > last:
+        output.update(message="所选日期不在已同步范围内。")
+        return output
+    if not has_recent_orders(day):
+        output.update(message="所选日期及此前 6 天未查到销售单，请核对营业日期和数据来源。")
+        return output
+    if status == "quiet" and day < now.date():
+        output.update(status="live", message="")
+    # At 00:00 a report uses the previous full business day, never a new day's zeros.
+    stop = min(until or now, sync)
+    if stop.date() < day:
+        output.update(message="所选时点尚未同步。")
+        return output
+    cutoff = 1440
+    if stop.date() == day:
+        cutoff = min(1440, stop.hour * 60 + stop.minute + (0 if until and stop == until else 1))
+    start = day - (days - 1) * DAY
+    begin = min(start.isoformat(), week)
+    invalid = set()
+    if cutoff < 1440:
+        invalid = {
+            row[0]
+            for row in query(
+                """SELECT day FROM erp_buckets WHERE day BETWEEN ? AND ?
+               GROUP BY day HAVING min(minute)<0 OR max(minute)=0""",
+                (begin, today),
+            )
+        }
+        if today in invalid:
+            if until and until < sync:
+                output.update(message="历史录入时刻不完整，无法还原当时数据。")
+                return output
+            # Only a live total is meaningful if the entry time was not captured.
+            cutoff = 1440
+            output["comparison"] = "录入时间不全，暂停同期比较"
+            output["basis"] += " 今日为已同步合计，其余为日总计。"
+        else:
+            output["basis"] += f" 各日按录入时间截至 {stop:%H:%M}，空缺表示无法对齐时段。"
+    data = {
+        r["day"]: r
+        for r in query(
+            f"""SELECT day,{TOTALS} FROM erp_buckets
+           WHERE day BETWEEN ? AND ? AND (?=1440 OR (minute>=0 AND minute<?))
+           GROUP BY day""",
+            (begin, today, cutoff, cutoff),
+        )
+    }
+
+    def daily(key):
+        known = first <= key <= last and (cutoff == 1440 or key not in invalid)
+        return point(key, data.get(key), known)
+
+    current = daily(today)
+    previous = (
+        daily(week) if today not in invalid and week not in invalid and week >= first else None
+    )
+    if previous is not None:
+        output["comparison"] = "较上周同期" if cutoff < 1440 else "较上周同日"
+    output.update(
+        current=current,
+        previous=previous,
+        series=[daily((start + i * DAY).isoformat()) for i in range(days)],
+        stores=_stores(today, week, cutoff, bool(previous)),
+    )
+    if until is None:
+        note = one("SELECT * FROM insight_notes WHERE day=? AND days=?", (today, days))
+        if note:
+            stored = json.loads(note["payload"])
+            # Do not display a previous conclusion under changed facts.
+            if stored.get("values") == note_values(output):
+                output.update(notes=stored["notes"], generated_at=note["generated_at"])
+    return output
+
+
+def note_values(snapshot):
+    return [snapshot[key] for key in ("current", "previous", "series", "stores", "comparison")]
+
+
+def facts_for_board(result):
+    keep = ("date", "as_of", "status", "comparison", "basis", "current", "previous", "series")
+    return {k: result[k] for k in keep} | {
+        "store_count": len(result["stores"]),
+        "stores": result["stores"][:30],
+    }
+
+
+def interval_count(start: datetime, state):
+    """Count a complete two-hour interval. Unknown timing is not treated as zero."""
+    first = start.date().isoformat()
+    if (
+        not state
+        or not state["synced_at"]
+        or not state["first_day"] <= first <= state["last_day"]
+        or stamp(state["synced_at"]) < start + 2 * HOUR
+    ):
+        return None
+    minute = start.hour * 60
+    row = one(
+        """SELECT min(minute),max(minute),
+           sum(CASE WHEN minute>=? AND minute<? THEN orders ELSE 0 END)
+           FROM erp_buckets WHERE day=?""",
+        (minute, minute + 120, first),
+    )
+    if row[0] is None:
+        return 0 if has_recent_orders(start.date()) else None
+    if row[0] < 0 or row[1] == 0:
+        return None
+    return row[2]
+
+
+def candidate_forecasts(end: datetime, now: datetime, *, replay=False):
+    """Forecast options from prior weeks only. The model selects a band, never invents sales."""
+    state, status, _ = sync_state(now)
+    if status not in ("live", "quiet") or end > now:
+        return None
+    if not replay and (status != "live" or now - end > timedelta(minutes=15)):
+        return None
+    if not one(
+        "SELECT 1 FROM erp_buckets WHERE day>=? AND day<? LIMIT 1",
+        ((end.date() - 7 * DAY).isoformat(), end.date().isoformat()),
+    ):
+        return None
+    samples = []
+    for i in range(1, 9):
+        slot = end - i * 7 * DAY
+        value = interval_count(slot, state)
+        if value is not None:
+            samples.append({"date": slot.date().isoformat(), "value": value})
+    if len(samples) < 4 or not any(v["value"] for v in samples):
+        return None
+    series = []
+    for i in range(5, 0, -1):
+        at = end - i * 2 * HOUR
+        count = interval_count(at, state)
+        if count is not None:
+            series.append({"at": (at + 2 * HOUR).isoformat(), "value": count})
+    all_values = sorted(v["value"] for v in samples)
+    recent = [v["value"] for v in samples[:4]]
+    bands = {
+        "history": [min(all_values), max(all_values)],
+        "recent": [min(recent), max(recent)],
+    }
+    return dict(samples=samples, bands=bands, series=series, median=median(all_values))

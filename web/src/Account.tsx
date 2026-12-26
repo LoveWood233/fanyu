@@ -330,7 +330,7 @@ function AdminSettings({ showInvite }: { showInvite: boolean }) {
         <details>
           <summary>如何用手机发任务？</summary>
           <p>
-            电脑上打开 ChatGPT 的「设置 → 连接」。手机登录同一账号，切换到相同工作区，扫码配对。
+            在电脑端打开「设置 → 连接」。手机登录同一账号，切换到相同工作区，扫码配对。
             配对后从手机上的 Codex 或 Remote 发任务。制作期间请让电脑保持联网和唤醒。
           </p>
           <p>成片回传后，打开本站的 <a className="link" href="#works">成片库</a> 查看。</p>

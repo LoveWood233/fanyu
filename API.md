@@ -99,3 +99,18 @@
 | `GET /manage/studio` | 管理员网页会话下载 FanyuStudio.zip，包含本地制作技能、安装脚本及虚构演示素材。员工及 API 令牌无法下载 |
 | `POST /users/{id}/reset` | 为员工生成 30 分钟有效的临时恢复码 |
 | `PATCH /users/{id}` | active 布尔值，停用时注销该员工的全部会话 |
+
+## 6. 管理员数据看板
+
+以下操作只允许管理员通过网页会话执行。员工和工作室令牌均无权调用。日期、时段按北京时间处理，时间段包含开始、不含结束。部署步骤见[分析服务说明](deploy/insights.md)。
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /insights/overview` | 工作台上的报告标题、统计截止时刻和销售同步状态 |
+| `GET /insights/media` | 最近完整一小时。可传 `date=YYYY-MM-DD` 和 `hour=day` 或 0 至 23，`span=2` 用于两小时简报溯源 |
+| `GET /insights/erp` | 可指定 `date` 和 `days=7`、`30` 或 `90`。传 `report=报告编号` 时读取生成简报时保存的销售快照 |
+| `POST /insights/erp/notes` | 按 JSON 中的 `date` 和 `days` 生成或复用四项指标的总结与建议 |
+| `GET /insights/report` | 选择最新或 `id` 指定的报告，返回最近 180 期索引和本人该期最近 60 条消息 |
+| `POST /insights/chat` | 提交整数 `report_id` 和 1 至 1000 字的 `question`。按管理员和报告隔离，使用当期快照及最近 10 条对话，回答成功后一起保存 |
+
+销售状态为 `live`、`stale`、`unavailable`、`quiet` 或 `snapshot`，分别指已同步、有延迟、未取得数据、近期无有效销售记录和本期固定快照。空值表示没有可用数据。报告的 `ai` 标明是否实际取得模型结果，`retrospective` 表示事后复盘，`actual` 在对应时段完整同步后计算。历史回算与事前预测分开标注。

@@ -1,3 +1,4 @@
+import { ManagementLinks } from './Insights'
 import { useEffect, useState } from 'react'
 import {
   ArrowLeft,
@@ -155,6 +156,7 @@ export function Home() {
         )}
       </div>
       {admin && <Summary />}
+      {admin && <ManagementLinks />}
       <section className="panel upload-hub">
         <div className="section-head">
           <h2>上传素材</h2>
