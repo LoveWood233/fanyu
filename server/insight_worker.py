@@ -178,8 +178,13 @@ def generate(kind, end, now, *, replay=False, retry=False):
     hours = 1 if kind == "media" else 2
     if end > now or end != rounded(end, hours):
         raise ValueError("只能统计已经结束的整点时段")
-    old = one("SELECT id,ai,error FROM insight_reports WHERE kind=? AND end_at=?", (kind, iso(end)))
-    if old and (old["ai"] or not retry or (not replay and not ai.configured())):
+    old = one("SELECT ai,payload FROM insight_reports WHERE kind=? AND end_at=?", (kind, iso(end)))
+    if old and (old["ai"] or not retry):
+        return "cached"
+    # At the next hourly run, a delayed sync may now cover the previous
+    # two-hour report. Keep its original timestamp until new facts are ready.
+    catch_up = old and not replay and not ai.configured()
+    if catch_up and (kind == "media" or json.loads(old["payload"]).get("erp_date")):
         return "cached"
     retrospective = replay or now - end > timedelta(minutes=15)
     start = end - hours * HOUR
@@ -189,6 +194,8 @@ def generate(kind, end, now, *, replay=False, retry=False):
         result = {"summary": media_summary(stats, names=False)}
     else:
         result, forecast = _business(end, now, facts, stats, retrospective)
+        if catch_up and not result["erp_date"]:
+            return "cached"
     ref = failure = None
     try:
         if kind == "media":

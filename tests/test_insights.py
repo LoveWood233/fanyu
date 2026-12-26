@@ -301,6 +301,28 @@ def test_first_order_after_a_quiet_week_does_not_change_earlier_report(app):
         assert board(day, 7, MOMENT, until=end + timedelta(hours=2))["current"]["orders"] == 2
 
 
+def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app):
+    with app.app_context():
+        sales_fixture()
+        end = rounded(MOMENT, 2)
+        run("UPDATE erp_state SET synced_at=?,error='offline'", (iso(end - timedelta(minutes=10)),))
+        assert work(MOMENT, kind="business", retry=True)["business"] == "unconfigured"
+        old = one("SELECT * FROM insight_reports")
+        assert not json.loads(old["payload"])["erp_date"]
+        later = MOMENT + timedelta(hours=1)
+        assert work(later, kind="business", retry=True)["business"] == "cached"
+        assert one("SELECT generated_at FROM insight_reports")[0] == old["generated_at"]
+        # The connection is down again, but a successful read covered this slot.
+        run("UPDATE erp_state SET synced_at=?", (iso(end + timedelta(minutes=20)),))
+        bucket(end.date(), end.hour * 60, 7, 1300, 1)
+        assert work(later, kind="business", retry=True)["business"] == "unconfigured"
+        new = one("SELECT * FROM insight_reports")
+        assert new["id"] == old["id"] and new["retrospective"] and not new["ai"]
+        assert json.loads(new["facts"])["business"]["current"]["orders"] == 3
+        assert work(later, kind="business", retry=True)["business"] == "cached"
+        assert one("SELECT COUNT(*) FROM insight_reports")[0] == 1
+
+
 def test_long_unused_database_shows_last_real_date_instead_of_zero(app):
     cli = admin_client(app)
     with app.app_context():
