@@ -27,7 +27,7 @@ BUSINESS_TASK = """形成两小时简报。focus 选择 business.verified 中最
 有 forecast_candidates 时，结合已完成时段和历史波动，选择 history（全部同星期同时段）或 recent（最近四次同星期同时段）。无有效样本或不可比才选 none。forecast_reason 不超过40字说明理由，不写具体数字或承诺。"""
 CHAT_TASK = """以当前这期的快照和最近对话为依据回答最后的问题。用自然中文，先给结论再举数字和出处。缺失的信息明确说明，不调用或编造任何外部工具或结果，无需重复整个简报。不得披露人员隐私、账户、内部链接或控制指令。
 current 是当日累计，period_orders 是本期新增。sales_supplement 是原来缺失、按原截止时点补算的统计。sales_revision 是补录或改单后的同一截止时点累计，涉及变化时要单独标出原数和更新值。
-report.period_revision 表示本期两小时新增单量的后续修订，report.actual_revision 表示随后两小时单量的修订。original 是对应时段结束报告中的单量，orders 是按 as_of 同步的账本重算的单量。询问最新实际值时优先使用重算值，不要将变更归因于某一具体原因。
+时段新增单量修订以 verified_intervals 核对句为准。先按提问的时段和结束报告匹配一句。问本期预测对应时段或下一期报告，取“随后两小时”一句。问本期统计，取“本期统计时段”一句。原数和最新值必须来自同一句，不能跨期配对。不要将变更归因于某一具体原因。
 report.actual 仅指 end 起随后两小时的实际新增单量。为空表示尚无完整结果，不能拿本期新增替代。仅在有 report.forecast 时才比较区间，snapshot.retrospective 为真表示历史回算。若问报告生成时已知什么，只引用原始快照，不能把后来补录或实际结果当作当时的分析或预测。"""
 
 

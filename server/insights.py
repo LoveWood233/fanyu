@@ -311,6 +311,22 @@ def chat_context(row, conversation):
             context["sales_revision"] = revision
     elif supplement := later_sales(row["end_at"]):
         context["sales_supplement"] = supplement
+    # Both intervals can change on the same sync. Name their closing reports explicitly.
+    end = stamp(row["end_at"])
+    updates = []
+    for field_name, label, cutoff in (
+        ("period_revision", "本期统计时段", end),
+        ("actual_revision", "随后两小时（本期预测对应时段）", end + 2 * HOUR),
+    ):
+        revision = context["report"].get(field_name)
+        if revision:
+            updates.append(
+                f"{label} {cutoff - 2 * HOUR:%Y-%m-%d %H:%M} 至 {cutoff:%m-%d %H:%M}，"
+                f"{cutoff:%H:%M} 报告原记新增 {revision['original']} 单，"
+                f"最新账本重算此时段实际新增 {revision['orders']} 单。"
+            )
+    if updates:
+        context["verified_intervals"] = updates
     return context
 
 
