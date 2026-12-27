@@ -44,9 +44,18 @@ MEDIA_SCHEMA = obj(
 )
 
 
+ADVICE_FIELDS = {
+    "advice": TEXT,
+    "alternative": {
+        "type": "string",
+        "description": "另给一个不含数字、不指定门店的具体核查动作，供涉及未提供的门店或数值时选用。",
+    },
+}
+
+
 def notes_schema(options):
     return obj(**{
-        key: obj(summary={"type": "string", "enum": choices}, advice=TEXT)
+        key: obj(summary={"type": "string", "enum": choices}, **ADVICE_FIELDS)
         for key, choices in options.items()
     })
 
@@ -56,7 +65,7 @@ def business_schema(choices):
         focus={"type": "string", "enum": [*METRICS, "media"]},
         support={"type": "string", "enum": [*METRICS, "none"]},
         summary={"type": "string", "enum": choices},
-        advice=TEXT,
+        **ADVICE_FIELDS,
         questions={"type": "array", "items": TEXT},
         band={"type": "string", "enum": ["history", "recent", "none"]},
         forecast_reason=TEXT,
@@ -93,6 +102,15 @@ def qualitative(text, stores):
     if re.search(r"\d|[%％]|百分点|同比|环比", checked):
         return ""
     return text
+
+
+def advice_from(response, stores):
+    """An unverified reference in one suggestion need not discard all four cards."""
+    for field in ADVICE_FIELDS:
+        advice = qualitative(response[field], stores)
+        if advice:
+            return advice
+    raise ServiceError("advice")
 
 
 def _validate(value, schema):

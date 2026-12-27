@@ -114,11 +114,10 @@ def update_notes(snapshot, now):
         raise ai.ServiceError("unconfigured")
     inputs = facts_for_board(snapshot)
     notes, reference = ai.request_model(ai.ERP_TASK, inputs, ai.notes_schema(observations(inputs)))
-    for obj in notes.values():
-        obj["advice"] = ai.qualitative(obj["advice"], inputs["stores"])
-        if not obj["advice"]:
-            raise ai.ServiceError("format")
-        obj["ai"] = True
+    notes = {
+        key: dict(summary=obj["summary"], advice=ai.advice_from(obj, inputs["stores"]), ai=True)
+        for key, obj in notes.items()
+    }
     run(
         """INSERT INTO insight_notes(day,days,generated_at,as_of,payload,api_ref) VALUES(?,?,?,?,?,?)
            ON CONFLICT(day,days) DO UPDATE SET generated_at=excluded.generated_at,
@@ -246,8 +245,8 @@ def analyze_business(facts, result):
             summary += support["title"] + ("，" + support["change"] if support["change"] else "。")
     stores = facts.get("business_preview", sales).get("stores", [])
     summary += model["summary"]
-    advice = ai.qualitative(model["advice"], stores)
-    if not summary or not advice or not model["questions"]:
+    advice = ai.advice_from(model, stores)
+    if not summary or not model["questions"]:
         raise ai.ServiceError("format")
     result.update(
         title=title,

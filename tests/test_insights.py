@@ -236,6 +236,16 @@ def test_observation_choices_follow_orders_and_average_independently():
     assert "较上周同期，单量增加，单均金额减少。" in observations(view)["orders"]
 
 
+def test_unverified_store_reference_does_not_poison_valid_advice():
+    from server.insight_ai import ServiceError, advice_from
+
+    text = {"advice": "核查门店 8 的标记。", "alternative": "逐单核查未标记记录。"}
+    assert advice_from(text, [{"store_id": 8}]) == text["advice"]
+    assert advice_from(text, []) == text["alternative"]
+    with pytest.raises(ServiceError, match="advice"):
+        advice_from({**text, "alternative": "跟进同比少了 2 单的门店。"}, [])
+
+
 def test_observation_boundaries_for_unknown_amounts_partial_stores_and_zero(app):
     from server.erp_insights import facts_for_board, observations
 

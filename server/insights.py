@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, datetime, time
 
-from flask import Blueprint, g, request
+from flask import Blueprint, current_app, g, request
 
 from . import insight_ai as ai
 from .common import Problem, admin, data, field, require, web_only
@@ -192,7 +192,8 @@ def notes():
     try:
         if update_notes(dashboard, now):
             audit("erp_notes", dashboard["date"])
-    except ai.ServiceError:
+    except ai.ServiceError as exc:
+        current_app.logger.warning("insights.notes %s", str(exc))
         raise Problem("智能分析暂时不可用，请稍后重试。", 503) from None
     return localize_stores(erp_response(args, clock()))
 
