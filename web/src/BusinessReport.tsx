@@ -57,6 +57,12 @@ const stamp = (at: string) => at.slice(5, 10).replace('-', '月') + '日 ' + tim
 const period = (r: Report) => time(r.end) + '–' + time(r.next_at)
 const range = (f: Forecast) => (f.low === f.high ? f.low : f.low + '–' + f.high) + ' 单'
 
+function comparison(f: Forecast, actual: number) {
+  if (actual < f.low) return '低于下限 ' + (f.low - actual) + ' 单'
+  if (actual > f.high) return '高于上限 ' + (actual - f.high) + ' 单'
+  return '在区间内'
+}
+
 function Sources({ r }: { r: Report }) {
   return (
     <div className="br-sources">
@@ -79,17 +85,19 @@ function Sources({ r }: { r: Report }) {
 function Trend({ f, next, replayed }: { f: Forecast; next: string; replayed: boolean }) {
   const recent = f.series.slice(-4)
   if (!recent.length) return null
-  const top = Math.max(1, f.high, ...recent.map((p) => p.value))
+  const top = Math.max(1, f.high, f.actual ?? 0, ...recent.map((p) => p.value))
   const y = (v: number) => 100 - (v / top) * 85
   const x = (i: number) => (100 * i) / recent.length
   const last = recent.length - 1
   const points = recent.map((p, i) => x(i) + ',' + y(p.value))
-  const midpoint = y((f.low + f.high) / 2)
+  const midpoint = (f.low + f.high) / 2
+  const forecastLines = f.actual == null || f.low === f.high ? [midpoint] : [f.low, f.high]
+  if (f.actual != null) points.push('100,' + y(f.actual))
   return (
     <figure className="br-trend">
       <figcaption>
         <span>实际</span>
-        <span>{replayed ? '回算' : '预测'}</span>
+        <span>{replayed ? '回算' : '预测'}{f.actual != null && '区间'}</span>
         <small>每 2 小时新增单数</small>
       </figcaption>
       <div className="br-plot">
@@ -97,15 +105,18 @@ function Trend({ f, next, replayed }: { f: Forecast; next: string; replayed: boo
           <line x1={x(last)} x2={x(last)} y2="100" stroke="#adb6ca" strokeDasharray="3 3" />
           <polygon points={points[last] + ' 100,' + y(f.low) + ' 100,' + y(f.high)} fill="#dce7ff" />
           <polyline points={points.join(' ')} stroke="currentColor" fill="none" strokeWidth="2" />
-          <line
-            x1={x(last)}
-            y1={y(recent[last].value)}
-            x2="100"
-            y2={midpoint}
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeDasharray="5 4"
-          />
+          {forecastLines.map((value) => (
+            <line
+              key={value}
+              x1={x(last)}
+              y1={y(recent[last].value)}
+              x2="100"
+              y2={y(value)}
+              stroke="currentColor"
+              strokeWidth={f.actual == null ? 2 : 1}
+              strokeDasharray="5 4"
+            />
+          ))}
         </svg>
         {recent.map(({ at, value }, i) => (
           <span key={at} style={{ left: x(i) + '%' }}>
@@ -114,7 +125,13 @@ function Trend({ f, next, replayed }: { f: Forecast; next: string; replayed: boo
           </span>
         ))}
         <span style={{ left: '100%' }}>
-          <b style={{ top: midpoint + '%' }} aria-label={(replayed ? '回算' : '预测') + range(f)} />
+          {f.actual == null ? (
+            <b style={{ top: y(midpoint) + '%' }} aria-label={(replayed ? '回算' : '预测') + range(f)} />
+          ) : (
+            <b style={{ top: y(f.actual) + '%' }} aria-label={'实际新增 ' + f.actual + ' 单'}>
+              {f.actual}
+            </b>
+          )}
           <em>{time(next)}</em>
         </span>
       </div>
@@ -192,6 +209,7 @@ function Brief({
         {r.actual != null && (
           <p>
             <b>实际新增 {r.actual} 单</b>
+            {f && ' · ' + comparison(f, r.actual)}
           </p>
         )}
         <div className="br-row">
