@@ -433,6 +433,10 @@ def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app)
         assert detail["supplemented"] and not detail["revision"]
         assert detail["current"]["orders"] == 4 and detail["period_orders"] == 1
         assert insights.later_sales(old["end_at"])["current"] == detail["current"]
+        context = insights.chat_context(old, [])
+        assert context["sales_supplement"]["current"] == detail["current"]
+        assert context["snapshot"]["business"] == {"status": "unavailable"}
+        assert context["report"]["actual"] is None and "sales_revision" not in context
         assert dict(one("SELECT * FROM insight_reports")) == dict(old)
         assert work(later, kind="business", retry=True)["business"] == "unconfigured"
         new = one("SELECT * FROM insight_reports")
@@ -467,7 +471,7 @@ def test_archived_drilldown_and_replay_do_not_use_later_sales(app):
         sales_fixture()
         end = rounded(MOMENT, 2) - DAY
         generate("business", end, MOMENT, replay=True)
-        row = one("SELECT id,facts FROM insight_reports")
+        row = one("SELECT * FROM insight_reports")
         info = json.loads(row["facts"])
         assert info["business"]["current"]["orders"] == 1
         assert info["forecast_candidates"]["bands"]["recent"] == [8, 29]
@@ -485,6 +489,13 @@ def test_archived_drilldown_and_replay_do_not_use_later_sales(app):
     assert frozen["revision"]["current"]["sales"] == 390
     assert frozen["revision"]["current"]["paid"] == 1
     assert not frozen["can_analyze"] and frozen["end"] == iso(end)
+    with app.app_context():
+        context = insights.chat_context(row, [])
+        assert context["report"]["actual"] == page["actual"]
+        assert context["sales_revision"] == frozen["revision"]
+        assert context["snapshot"]["business"]["current"] == frozen["current"]
+        assert "sales_supplement" not in context
+        assert "actual" not in json.loads(one("SELECT payload FROM insight_reports")[0])
     updated = cli.get(BASE + "/erp?date=" + end.date().isoformat()).get_json()
     assert updated["current"]["orders"] == 136
     assert cli.get(BASE + "/erp?report=0").status_code == 400

@@ -316,13 +316,19 @@ def generate(kind, end, now, *, replay=False, retry=False):
     return "completed" if ref else failure
 
 
-def history_result(row, identities, state):
+def report_with_actual(row, state):
+    """Only attach the outcome on read, once the following two hours are covered."""
     result = json.loads(row["payload"])
-    end = stamp(row["end_at"])
-    start = end - 2 * HOUR
-    result["actual"] = interval_count(end, state)
+    result["actual"] = interval_count(stamp(row["end_at"]), state)
     if result["forecast"]:
         result["forecast"]["actual"] = result["actual"]
+    return result
+
+
+def history_result(row, identities, state):
+    result = report_with_actual(row, state)
+    end = stamp(row["end_at"])
+    start = end - 2 * HOUR
     for key in ("title", "summary", "advice", "media"):
         result[key] = ai.with_names(result[key], identities)
     result["suggestions"] = [ai.with_names(q, identities) for q in result["suggestions"]]

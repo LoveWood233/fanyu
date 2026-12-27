@@ -15,6 +15,7 @@ from .insight_worker import (
     history_result,
     iso,
     media_summary,
+    report_with_actual,
     rounded,
     update_notes,
 )
@@ -141,6 +142,16 @@ def later_sales(end_at):
     return report_sales(view, end) if view["current"] else None
 
 
+def sales_revision(snapshot, end_at):
+    """Compare the original cutoff, excluding orders from the next period."""
+    revised = board(date.fromisoformat(snapshot["date"]), 1, clock(), until=stamp(end_at))
+    if revised["current"] and any(
+        revised["current"][field] != snapshot["current"][field]
+        for field in ("orders", "sales", "paid")
+    ):
+        return {"as_of": revised["as_of"], "current": revised["current"]}
+
+
 @bp.get("/insights/erp")
 def erp():
     rid = request.args.get("report")
@@ -155,17 +166,6 @@ def erp():
         if supplemented:
             snapshot = later_sales(report["end_at"])
             require(snapshot, "这期报告没有销售快照。", 404)
-        # A backdated edit may change the ledger after a report was closed.
-        # Use the original cutoff so later sales do not look like corrections.
-        revised = None if supplemented else board(
-            date.fromisoformat(snapshot["date"]), 1, clock(), until=stamp(report["end_at"])
-        )
-        revision = None
-        if revised and revised["current"] and any(
-            revised["current"][field] != snapshot["current"][field]
-            for field in ("orders", "sales", "paid")
-        ):
-            revision = {"as_of": revised["as_of"], "current": revised["current"]}
         return localize_stores(
             dict(
                 snapshot,
@@ -173,7 +173,7 @@ def erp():
                 supplemented=supplemented,
                 report_id=int(rid),
                 end=report["end_at"],
-                revision=revision,
+                revision=None if supplemented else sales_revision(snapshot, report["end_at"]),
                 message="",
                 notes={},
                 generated_at=None,
@@ -271,6 +271,23 @@ def report():
     )
 
 
+def chat_context(row, conversation):
+    context = {
+        "end": row["end_at"],
+        "snapshot": json.loads(row["facts"]),
+        "report": report_with_actual(row, one("SELECT * FROM erp_state WHERE id=1")),
+        "conversation": conversation,
+    }
+    sales = context["snapshot"]["business"]
+    if sales.get("current"):
+        sales["verified"] = verified_metrics(sales)
+        if revision := sales_revision(sales, row["end_at"]):
+            context["sales_revision"] = revision
+    elif supplement := later_sales(row["end_at"]):
+        context["sales_supplement"] = supplement
+    return context
+
+
 @bp.post("/insights/chat")
 def chat():
     obj = data()
@@ -296,19 +313,7 @@ def chat():
     thread = messages(rid)
     conversation = [{"role": m["role"], "content": redact(m["content"])} for m in thread[-10:]]
     conversation.append({"role": "user", "content": redact(text)})
-    context = {
-        "end": row["end_at"],
-        "snapshot": json.loads(row["facts"]),
-        "report": json.loads(row["payload"]),
-        "conversation": conversation,
-    }
-    sales = context["snapshot"]["business"]
-    if sales.get("current"):
-        sales["verified"] = verified_metrics(sales)
-    else:
-        supplement = later_sales(row["end_at"])
-        if supplement:
-            context["sales_supplement"] = supplement
+    context = chat_context(row, conversation)
     try:
         answer, _ = ai.request_model(ai.CHAT_TASK, context, ai.obj(answer=ai.TEXT), tokens=3200)
     except ai.ServiceError as exc:
