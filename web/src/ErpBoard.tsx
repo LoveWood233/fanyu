@@ -281,8 +281,11 @@ function Ledger({ data }: { data: Report }) {
           (p) =>
             p && (
               <p key={p.date}>
-                <b>{short(p.date)}</b> {value('orders', p.orders)} · 单均 {value('avg', p.avg)} · 销售额{' '}
-                {value('sales', p.sales)}
+                <b>{short(p.date)}</b>
+                <span>
+                  {value('orders', p.orders)} · 销售额 {value('sales', p.sales)}
+                </span>
+                <span>单均 {value('avg', p.avg)}</span>
               </p>
             ),
         )}
@@ -385,16 +388,18 @@ export function SalesSnapshot({ id }: { id: string }) {
         </a>
       </div>
       <div className="erp-context">
-        本页保留生成该期报告时的统计结果。{data.basis}
+        本页保留原报告数据。{data.revision && '账本调整按原截止时间重算。'}{data.basis}
       </div>
       {data.revision && original && updated && (
         <section className="erp-alert erp-revision">
-          <strong>账本有更新</strong> · 按原截止时点重算（{stamp(data.revision.as_of)} 同步）
+          <strong>账本有更新</strong> · {stamp(data.revision.as_of)} 同步
           {original.orders !== updated.orders && (
             <p>销售单从 {number(original.orders)} 单变为 {number(updated.orders)} 单</p>
           )}
           {original.sales !== updated.sales && (
-            <p>销售额从 {yuan(original.sales)} 变为 {yuan(updated.sales)}</p>
+            <p>
+              销售额从 <span>{yuan(original.sales)}</span> 变为 <span>{yuan(updated.sales)}</span>
+            </p>
           )}
           {original.paid !== updated.paid && (
             <p>标记已收款的单据从 {number(original.paid)} 单变为 {number(updated.paid)} 单</p>

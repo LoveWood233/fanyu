@@ -87,6 +87,9 @@
 .erp-revision p {
   margin: 3px 0 0;
 }
+.erp-revision span {
+  white-space: nowrap;
+}
 .erp-context {
   justify-content: flex-start;
   color: #617598;
@@ -196,7 +199,10 @@
   margin-right: 6px;
 }
 .erp-summary > p {
-  margin: 6px 0;
+  margin: 10px 0;
+  display: grid;
+  grid-template-columns: max-content max-content 1fr;
+  gap: 2px 14px;
 }
 .erp-summary .erp-notes {
   border-color: #d1defa;
@@ -256,6 +262,15 @@
   color: #35496b;
 }
 @container (max-width: 699px) {
+  .erp-summary > p {
+    grid-template-columns: max-content 1fr;
+    column-gap: 6px;
+  }
+  .erp-summary > p span:last-child {
+    grid-column: 2;
+    color: #546988;
+    font-size: 13px;
+  }
   .erp-grid {
     grid-template-columns: 1fr;
   }
