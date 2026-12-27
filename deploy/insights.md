@@ -9,7 +9,7 @@
 | 私有文件 | 读取进程 | 设置 |
 | --- | --- | --- |
 | `/etc/fanyu/erp.env` | 销售同步 | `FY_DB_HOST`、`FY_DB_PORT`、`FY_DB_DATABASE`、`FY_DB_USER`、`FY_DB_PASSWORD`。只读账号只需查询 `dbo.tblRetail` 和 `dbo.tblStore` 中的门店编号与名称。要求 `FY_DB_ENCRYPTION=require`，按需设置 `FY_DB_TDS_VERSION`、`FY_DB_LOGIN_TIMEOUT`、`FY_DB_QUERY_TIMEOUT` |
-| `/etc/fanyu/insights.env` | Web API 和报告任务 | `OPENAI_API_KEY`，可选 `FY_ANALYSIS_MODEL`。模型需支持 Responses API 和严格 JSON Schema 输出 |
+| `/etc/fanyu/insights.env` | Web API 和报告任务 | `OPENAI_API_KEY`，可选 `FY_ANALYSIS_MODEL`，默认 `gpt-5.4-mini`。模型需在账号可用范围内且支持 Responses API 和严格 JSON Schema 输出 |
 
 数据库驱动使用独立虚拟环境。旧版 SQL Server 如需专用 `FREETDSCONF` 或 `OPENSSL_CONF`，只在 `erp.env` 设置配置文件路径，供同步进程读取，不修改系统或 Web 的 TLS 配置。模型调用会产生费用，发送汇总数据、人员代号、素材编号和相关追问上下文。请勿在追问中输入客户资料或密钥。
 
@@ -41,6 +41,7 @@ systemctl list-timers 'fanyu-*'
 - **经营报告**每小时第 2 分钟运行，统计刚结束的一小时。经营分析取最近结束的偶数整点前两小时，已成功的同一期直接复用。时间统一按北京时间，包含起点、不含终点。停机恢复后补跑最近一期，中间缺期可指定时段回填。
 - **未配置模型**时仍显示基础统计。未同步的销售数据不填零。偶数整点的基础报告如缺少销售快照，下一小时会在同步进度覆盖该时段后补入当期数据，并标为历史复盘。已生成的 AI 报告保持原样。
 - **销售同步延迟**时，报告注明当时取得的数据截止时间，时段不完整时不计算新增或预测。同步恢复后，重新打开报告、查看明细或追问时会从最新账本按原截止时点补算，以「销售补算」区分。补算本身不调用模型，不改写原分析，后续改单仍可能影响补算值。
+- **经营解读**由模型选择重点、给出解读和建议。销售对比取服务器计算的同口径差值，占比按页面上两位小数之差显示百分点。内容投稿使用相邻两个完整时段比较。追问会收到相同的已核算数据。
 
 ## 补入更早的历史记录
 

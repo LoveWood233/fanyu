@@ -18,6 +18,7 @@ from .erp_insights import (
     note_values,
     report_sales,
     stamp,
+    verified_metrics,
 )
 from .media_insights import media_facts, media_stats
 
@@ -94,10 +95,17 @@ def update_notes(snapshot, now):
         return False
     if not ai.configured():
         raise ai.ServiceError("unconfigured")
-    notes, reference = ai.request_model(ai.ERP_TASK, facts_for_board(snapshot), ai.NOTES_SCHEMA)
-    if not all(note["summary"] and note["advice"] for note in notes.values()):
-        raise ai.ServiceError("format")
-    for obj in notes.values():
+    inputs = facts_for_board(snapshot)
+    notes, reference = ai.request_model(ai.ERP_TASK, inputs, ai.NOTES_SCHEMA)
+    for key, obj in notes.items():
+        metric = inputs["verified"].get(key)
+        summary = ai.qualitative(obj["summary"], inputs["stores"])
+        if not summary and metric:
+            summary = metric["title"] + ("，" + metric["change"] if metric["change"] else "。")
+        obj["summary"] = summary or "本期缺少可用数据。"
+        obj["advice"] = ai.qualitative(obj["advice"], inputs["stores"])
+        if not obj["advice"]:
+            raise ai.ServiceError("format")
         obj["ai"] = True
     run(
         """INSERT INTO insight_notes(day,days,generated_at,as_of,payload,api_ref) VALUES(?,?,?,?,?,?)
@@ -116,19 +124,43 @@ def update_notes(snapshot, now):
     return True
 
 
+def period_activity(facts):
+    media, previous = facts["media"], facts.get("previous_media", {})
+    period = facts["business"].get("period_orders")
+    when = f"{media['start'][11:16]}–{media['end'][11:16]}"
+    activity = f"{when} 新增 {period} 张销售单。\n" if period is not None else when + "，"
+    activity += (
+        f"{media['people_count']} 人上传 {media['total']} 份素材，"
+        f"入库 {media['work_count']} 条成片，站内播放 {media['plays']} 次。"
+    )
+    extra, changes = [], []
+    for key, label, unit in (
+        ("total", "素材", "份"),
+        ("work_count", "成片", "条"),
+        ("ideas", "创意", "条"),
+        ("douyin", "视频推荐", "条"),
+    ):
+        if key in ("ideas", "douyin") and media[key]:
+            extra.append(f"{media[key]} {unit}{label}")
+        if key in previous and (delta := media[key] - previous[key]):
+            changes.append(f"{label}{'增加' if delta > 0 else '减少'} {abs(delta)} {unit}")
+    if extra:
+        activity += "另有 " + "、".join(extra) + "。"
+    if changes:
+        activity += "\n较前两小时，" + "，".join(changes) + "。"
+    return activity
+
+
 def _business(end, now, facts, stats, retrospective):
     day = (end - timedelta(seconds=1)).date()
     overview = board(day, 30, now, until=end)
     # board(until=...) only returns a current value when the cache covers
     # this exact cutoff, even if a later connection attempt failed.
     valid = overview["current"] is not None
-    forecast = None
-    period = None
     synced = stamp(overview["as_of"]) if overview["as_of"] else None
     status = "本期没有可用的销售快照，未计算销售变化和预测。"
     if valid:
         facts["business"] = report_sales(overview, end)
-        period = facts["business"]["period_orders"]
         status = f"销售数据按单据日期统计，最近同步 {synced:%m/%d %H:%M}。"
         forecast = candidate_forecasts(end, now, replay=retrospective)
         if forecast:
@@ -144,16 +176,10 @@ def _business(end, now, facts, stats, retrospective):
                     f"销售数据仅同步至 {synced:%m/%d %H:%M}，当日已记录 "
                     f"{partial['current']['orders']} 单。尚未覆盖本期末，未计算时段新增和预测。"
                 )
-    activity = f"新增 {period} 张销售单，" if period is not None else ""
-    media = (
-        f"{stats['start'][11:16]}–{stats['end'][11:16]}，{activity}"
-        f"{len(stats['people'])} 人上传 {stats['total']} 份素材，"
-        f"入库 {len(stats['works'])} 条成片，站内播放 {stats['plays']} 次。"
-    )
     result = dict(
         title=f"{stats['total']} 份素材，{len(stats['works'])} 条新成片",
         summary="本期仅显示已核对的统计数据。",
-        media=media,
+        media=period_activity(facts),
         erp_date=day.isoformat() if valid else None,
         advice="",
         forecast=None,
@@ -166,7 +192,7 @@ def _business(end, now, facts, stats, retrospective):
         result["summary"] = f"其中 {current['paid']} 张标记为已收款。"
         if current["sales"] is not None:
             result["summary"] += f"销售额 {current['sales']:,.2f} 元，未扣退货。"
-    return result, forecast
+    return result
 
 
 def forecast_result(candidates, response):
@@ -181,9 +207,41 @@ def forecast_result(candidates, response):
         actual=None,
         series=candidates["series"],
         method=f"AI 选取最近 {count} 个同星期、同时段的历史单量范围。"
-        + response["forecast_reason"]
+        + ai.qualitative(response["forecast_reason"], [])
         + " 仅供参考。",
     )
+
+
+def analyze_business(facts, result):
+    """The model chooses what matters. Numbers and comparison labels come from the ledger."""
+    sales = facts["business"]
+    metrics = verified_metrics(sales)
+    inputs = facts | {"business": sales | {"verified": metrics}}
+    model, ref = ai.request_model(ai.BUSINESS_TASK, inputs, ai.BUSINESS_SCHEMA)
+    focus = metrics.get(model["focus"]) or metrics.get("orders")
+    support = metrics.get(model["support"])
+    media = facts["media"]
+    title = f"{media['total']} 份素材，{media['work_count']} 条新成片"
+    summary = ""
+    if focus:
+        title = focus["title"]
+        summary = focus["change"]
+        if support and support is not focus:
+            summary += support["title"] + ("，" + support["change"] if support["change"] else "。")
+    stores = sales.get("stores", [])
+    summary += ai.qualitative(model["summary"], stores)
+    advice = ai.qualitative(model["advice"], stores)
+    if not summary or not advice or not model["questions"]:
+        raise ai.ServiceError("format")
+    result.update(
+        title=title,
+        summary=summary,
+        advice=advice,
+        media=period_activity(facts),
+        suggestions=model["questions"][:3],
+        forecast=forecast_result(facts.get("forecast_candidates"), model),
+    )
+    return ref
 
 
 def generate(kind, end, now, *, replay=False, retry=False):
@@ -205,7 +263,7 @@ def generate(kind, end, now, *, replay=False, retry=False):
     if kind == "media":
         result = {"summary": media_summary(stats, names=False)}
     else:
-        result, forecast = _business(end, now, facts, stats, retrospective)
+        result = _business(end, now, facts, stats, retrospective)
         if catch_up and not result["erp_date"]:
             return "cached"
     ref = failure = None
@@ -216,16 +274,7 @@ def generate(kind, end, now, *, replay=False, retry=False):
                 raise ai.ServiceError("format")
             result["summary"] = model["summary"]
         else:
-            model, ref = ai.request_model(ai.BUSINESS_TASK, facts, ai.BUSINESS_SCHEMA)
-            if not model["title"] or not model["summary"]:
-                raise ai.ServiceError("format")
-            result.update(
-                title=model["title"],
-                summary=model["summary"],
-                advice=model["advice"],
-                suggestions=model["questions"][:3],
-                forecast=forecast_result(forecast, model),
-            )
+            ref = analyze_business(facts, result)
     except ai.ServiceError as e:
         ref, failure = None, str(e)
     with transaction():

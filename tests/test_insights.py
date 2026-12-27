@@ -166,6 +166,53 @@ def test_period_comparison_is_weighted_and_not_a_full_day(app):
         assert board(today - DAY, 7, MOMENT)["current"]["sales"] is None
 
 
+def test_verified_changes_use_display_values_and_comparison_period():
+    from server.erp_insights import verified_metrics
+    from server.insight_ai import qualitative
+
+    view = dict(
+        current=dict(orders=91, rate=83.52, sales=239458.5, avg=2631.41),
+        previous=dict(orders=98, rate=98.98, sales=302558.25, avg=3087.33),
+        comparison="较上周同期",
+    )
+    correct = verified_metrics(view)
+    assert correct["rate"]["change"] == "较上周同期下降 15.46 个百分点。"
+    assert correct["sales"]["change"] == "较上周同期减少 63,099.75 元。"
+    assert correct["orders"]["change"] == "较上周同期减少 7 张销售单。"
+    assert correct["avg"]["change"] == "较上周同期减少 455.92 元。"
+    view["previous"].update(orders=0, rate=70, sales=239458.50, avg=None)
+    view["comparison"] = "较上周同日"
+    changed = verified_metrics(view)
+    assert changed["rate"]["change"] == "较上周同日上升 13.52 个百分点。"
+    assert changed["sales"]["change"] == "较上周同日持平。"
+    assert changed["orders"]["change"] == "较上周同日增加 91 张销售单。"
+    assert changed["avg"]["change"] == ""
+    assert verified_metrics({"status": "unavailable"}) == {}
+    assert qualitative("同比低14.46个百分点。", []) == ""
+    stores = [{"store_id": 1}]
+    assert qualitative("请核对门店 1。", stores) == "请核对门店 1。"
+    assert not qualitative("请核对门店 11。", stores)
+    stores.extend([{"store_id": 8}, {"store_id": 14}])
+    assert qualitative("核查门店8、14、1的销售贡献。", stores)
+    assert not qualitative("核查门店8、14、21的销售贡献。", stores)
+
+
+def test_period_activity_separates_ideas_uploads_and_missing_values(app):
+    from server.insight_worker import overview_facts, period_activity
+
+    with app.app_context():
+        end = rounded(MOMENT, 2)
+        _, facts = overview_facts(end - timedelta(hours=2), end)
+        facts["business"] = {"status": "unavailable"}
+        assert "较前两小时" not in period_activity(facts)
+        assert "销售单" not in period_activity(facts)
+        facts["previous_media"].update(total=1, ideas=1)
+        facts["business"] = {"period_orders": 0}
+        text = period_activity(facts)
+        assert "新增 0 张销售单" in text
+        assert "素材减少 1 份，创意减少 1 条" in text
+
+
 def test_closed_days_stay_whole_at_midnight_and_during_an_outage(app):
     from server.erp_insights import can_analyze
 

@@ -2,6 +2,7 @@
 
 import json
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from statistics import median
 
 from .db import one, query
@@ -232,9 +233,44 @@ def note_values(snapshot):
     return [snapshot[key] for key in ("current", "previous", "series", "stores", "comparison")]
 
 
+def verified_metrics(view):
+    """Subtract the two values actually displayed, including percentage points."""
+    current, previous = view.get("current"), view.get("previous")
+    if not current:
+        return {}
+    verified = {}
+    for key, label, unit in (
+        ("sales", "当日销售额", "元"),
+        ("orders", "当日累计", "张销售单"),
+        ("avg", "单均销售额", "元"),
+        ("rate", "已收款单占比", "%"),
+    ):
+        value = current[key]
+        if value is None:
+            continue
+        spec = "," if key == "orders" else ",.2f"
+        suffix = unit if key == "rate" else " " + unit
+        title = f"{label} {value:{spec}}{suffix}"
+        change = ""
+        if previous and previous[key] is not None:
+            diff = Decimal(str(value)) - Decimal(str(previous[key]))
+            change = view["comparison"]
+            if diff:
+                action = ("上升" if diff > 0 else "下降") if key == "rate" else (
+                    "增加" if diff > 0 else "减少"
+                )
+                diff_unit = " 个百分点" if key == "rate" else suffix
+                change += f"{action} {abs(diff):{spec}}{diff_unit}。"
+            else:
+                change += "持平。"
+        verified[key] = {"title": title, "change": change}
+    return verified
+
+
 def facts_for_board(result):
     keep = ("date", "as_of", "status", "comparison", "basis", "current", "previous", "series")
     return {k: result[k] for k in keep} | {
+        "verified": verified_metrics(result),
         "store_count": len(result["stores"]),
         "stores": result["stores"][:30],
     }

@@ -9,7 +9,7 @@ from flask import Blueprint, g, request
 from . import insight_ai as ai
 from .common import Problem, admin, data, field, require, web_only
 from .db import audit, one, query, run, transaction
-from .erp_insights import CHINA, HOUR, board, can_analyze, report_sales, stamp, sync_state
+from .erp_insights import CHINA, HOUR, board, can_analyze, report_sales, stamp, sync_state, verified_metrics
 from .insight_worker import (
     anonymized,
     history_result,
@@ -297,7 +297,10 @@ def chat():
         "report": json.loads(row["payload"]),
         "conversation": conversation,
     }
-    if not context["snapshot"]["business"].get("current"):
+    sales = context["snapshot"]["business"]
+    if sales.get("current"):
+        sales["verified"] = verified_metrics(sales)
+    else:
         supplement = later_sales(row["end_at"])
         if supplement:
             context["sales_supplement"] = supplement
