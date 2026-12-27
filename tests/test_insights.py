@@ -302,6 +302,7 @@ def test_first_order_after_a_quiet_week_does_not_change_earlier_report(app):
 
 
 def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app):
+    cli = admin_client(app)
     with app.app_context():
         sales_fixture()
         end = rounded(MOMENT, 2)
@@ -315,12 +316,25 @@ def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app)
         assert prior["business_preview"]["current"]["orders"] == 3
         assert prior["business"] == {"status": "unavailable"}
         assert "forecast_candidates" not in prior
+        assert "supplement" not in cli.get(BASE + "/report").get_json()["report"]
+        path = BASE + "/erp?report=" + str(old["id"])
+        assert cli.get(path).status_code == 404
         later = MOMENT + timedelta(hours=1)
         assert work(later, kind="business", retry=True)["business"] == "cached"
         assert one("SELECT generated_at FROM insight_reports")[0] == old["generated_at"]
         # The connection is down again, but a successful read covered this slot.
         run("UPDATE erp_state SET synced_at=?", (iso(end + timedelta(minutes=20)),))
         bucket(end.date(), end.hour * 60, 7, 1300, 1)
+        # A read must work before the next worker run, including for immutable briefs.
+        visible = cli.get(BASE + "/report?id=" + str(old["id"])).get_json()["report"]
+        assert visible["supplement"]["period_orders"] == 1
+        assert visible["supplement"]["orders"] == 4
+        assert visible["erp_date"] == end.date().isoformat()
+        detail = cli.get(path).get_json()
+        assert detail["supplemented"] and not detail["revision"]
+        assert detail["current"]["orders"] == 4 and detail["period_orders"] == 1
+        assert insights.later_sales(old["end_at"])["current"] == detail["current"]
+        assert dict(one("SELECT * FROM insight_reports")) == dict(old)
         assert work(later, kind="business", retry=True)["business"] == "unconfigured"
         new = one("SELECT * FROM insight_reports")
         assert new["id"] == old["id"] and new["retrospective"] and not new["ai"]
@@ -328,6 +342,8 @@ def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app)
         assert facts["business"]["current"]["orders"] == 4
         assert facts["business"]["period_orders"] == 1 and "business_preview" not in facts
         assert "新增 1 张销售单" in json.loads(new["payload"])["media"]
+        assert "supplement" not in cli.get(BASE + "/report").get_json()["report"]
+        assert not cli.get(path).get_json()["supplemented"]
         assert work(later, kind="business", retry=True)["business"] == "cached"
         assert one("SELECT COUNT(*) FROM insight_reports")[0] == 1
 

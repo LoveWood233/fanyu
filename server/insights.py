@@ -9,7 +9,7 @@ from flask import Blueprint, g, request
 from . import insight_ai as ai
 from .common import Problem, admin, data, field, require, web_only
 from .db import audit, one, query, run, transaction
-from .erp_insights import CHINA, HOUR, board, can_analyze, stamp, sync_state
+from .erp_insights import CHINA, HOUR, board, can_analyze, report_sales, stamp, sync_state
 from .insight_worker import (
     anonymized,
     history_result,
@@ -130,6 +130,13 @@ def localize_stores(result):
     return result
 
 
+def later_sales(end_at):
+    """Read a missed cutoff from the ledger without rewriting the original brief."""
+    end = stamp(end_at)
+    view = board((end - HOUR).date(), 30, clock(), until=end)
+    return report_sales(view, end) if view["current"] else None
+
+
 @bp.get("/insights/erp")
 def erp():
     rid = request.args.get("report")
@@ -140,14 +147,17 @@ def erp():
         )
         require(report, "找不到该期报告", 404)
         snapshot = json.loads(report["facts"])["business"]
-        require(snapshot.get("current"), "这期报告没有销售快照。", 404)
+        supplemented = not snapshot.get("current")
+        if supplemented:
+            snapshot = later_sales(report["end_at"])
+            require(snapshot, "这期报告没有销售快照。", 404)
         # A backdated edit may change the ledger after a report was closed.
         # Use the original cutoff so later sales do not look like corrections.
-        revised = board(
+        revised = None if supplemented else board(
             date.fromisoformat(snapshot["date"]), 1, clock(), until=stamp(report["end_at"])
         )
         revision = None
-        if revised["current"] and any(
+        if revised and revised["current"] and any(
             revised["current"][field] != snapshot["current"][field]
             for field in ("orders", "sales", "paid")
         ):
@@ -156,6 +166,7 @@ def erp():
             dict(
                 snapshot,
                 status="snapshot",
+                supplemented=supplemented,
                 report_id=int(rid),
                 end=report["end_at"],
                 revision=revision,
@@ -234,6 +245,15 @@ def report():
             )
             require(old, "找不到该期报告", 404)
             current = history_result(old, names, state)
+    if current and not current["erp_date"]:
+        supplement = later_sales(current["end"])
+        if supplement:
+            current["erp_date"] = supplement["date"]
+            current["supplement"] = {
+                "as_of": supplement["as_of"],
+                "orders": supplement["current"]["orders"],
+                "period_orders": supplement["period_orders"],
+            }
     available = bool(current and ai.configured())
     return dict(
         report=current,
@@ -277,6 +297,10 @@ def chat():
         "report": json.loads(row["payload"]),
         "conversation": conversation,
     }
+    if not context["snapshot"]["business"].get("current"):
+        supplement = later_sales(row["end_at"])
+        if supplement:
+            context["sales_supplement"] = supplement
     try:
         answer, _ = ai.request_model(ai.CHAT_TASK, context, ai.obj(answer=ai.TEXT), tokens=3200)
     except ai.ServiceError as exc:

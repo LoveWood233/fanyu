@@ -16,6 +16,7 @@ from .erp_insights import (
     facts_for_board,
     interval_count,
     note_values,
+    report_sales,
     stamp,
 )
 from .media_insights import media_facts, media_stats
@@ -126,9 +127,8 @@ def _business(end, now, facts, stats, retrospective):
     synced = stamp(overview["as_of"]) if overview["as_of"] else None
     status = "本期没有可用的销售快照，未计算销售变化和预测。"
     if valid:
-        period = interval_count(end - 2 * HOUR, one("SELECT * FROM erp_state"))
-        facts["business"] = facts_for_board(overview)
-        facts["business"]["period_orders"] = period
+        facts["business"] = report_sales(overview, end)
+        period = facts["business"]["period_orders"]
         status = f"销售数据按单据日期统计，最近同步 {synced:%m/%d %H:%M}。"
         forecast = candidate_forecasts(end, now, replay=retrospective)
         if forecast:
@@ -137,11 +137,9 @@ def _business(end, now, facts, stats, retrospective):
         facts["business"] = {"status": "unavailable"}
         if synced and end - 2 * HOUR < synced < end:
             # The last known total is useful, but cannot stand in for a full slot.
-            partial = board(day, 7, now)
+            partial = board(day, 30, now)
             if partial["current"] and partial["as_of"] == overview["as_of"]:
-                facts["business_preview"] = {
-                    k: partial[k] for k in ("as_of", "basis", "current")
-                }
+                facts["business_preview"] = facts_for_board(partial)
                 status = (
                     f"销售数据仅同步至 {synced:%m/%d %H:%M}，当日已记录 "
                     f"{partial['current']['orders']} 单。尚未覆盖本期末，未计算时段新增和预测。"

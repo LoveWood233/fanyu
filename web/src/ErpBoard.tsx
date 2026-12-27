@@ -373,7 +373,7 @@ function Ledger({ data }: { data: Report }) {
 
 export function SalesSnapshot({ id }: { id: string }) {
   const { data, error, busy, retry } = useLoad<
-    Report & { end: string; revision?: { as_of: string; current: Point } | null }
+    Report & { end: string; supplemented?: boolean; revision?: { as_of: string; current: Point } | null }
   >('/insights/erp?report=' + id)
   if (busy) return <Spinner />
   if (error || !data) return <ErrorLine error={error || '本期销售快照暂不可用'} retry={retry} />
@@ -382,13 +382,17 @@ export function SalesSnapshot({ id }: { id: string }) {
   return (
     <div className="erp-board">
       <div className="erp-row erp-tools">
-        <h2>销售快照 · 截至 {stamp(data.end)}</h2>
+        <h2>{data.supplemented ? '销售补算' : '销售快照'} · 截至 {stamp(data.end)}</h2>
         <a href={'#insights/erp/' + data.date}>
           查看 {short(data.date)} 账本 <ChevronRight size={15} />
         </a>
       </div>
       <div className="erp-context">
-        本页保留原报告数据。{data.revision && '账本调整按原截止时间重算。'}{data.basis}
+        {data.supplemented && data.as_of
+          ? '原报告出具时销售尚未同步完整，现按 ' + stamp(data.as_of) + ' 同步的账本补算。'
+          : '本页保留原报告数据。'}
+        {data.revision && '账本调整按原截止时间重算。'}
+        {data.basis}
       </div>
       {data.revision && original && updated && (
         <section className="erp-alert erp-revision">

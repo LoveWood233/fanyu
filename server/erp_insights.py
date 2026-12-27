@@ -240,6 +240,13 @@ def facts_for_board(result):
     }
 
 
+def report_sales(overview, end):
+    """The same cutoff applies to the day total and the two-hour count."""
+    return facts_for_board(overview) | {
+        "period_orders": interval_count(end - 2 * HOUR, one("SELECT * FROM erp_state"))
+    }
+
+
 def interval_count(start: datetime, state):
     """Count a complete two-hour interval. Unknown timing is not treated as zero."""
     first = start.date().isoformat()

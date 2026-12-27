@@ -74,6 +74,7 @@
   margin: 7px 0;
 }
 .br-page .br-media {
+  text-wrap: balance;
   font-weight: 550;
 }
 .br-page .br-sources {

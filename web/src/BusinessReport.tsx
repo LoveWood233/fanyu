@@ -34,6 +34,7 @@ type Report = {
   advice: string
   media: string
   erp_status: string
+  supplement?: { as_of: string; orders: number; period_orders: number | null }
   forecast: Forecast | null
   actual: number | null
   suggestions: string[]
@@ -152,6 +153,15 @@ function Brief({
         )}
         {r.media && <p className="br-media">{r.media}</p>}
         {r.erp_status && <small>{r.erp_status}</small>}
+        {r.supplement && (
+          <p>
+            <b>销售补算　</b>
+            {r.supplement.period_orders != null && `本期新增 ${r.supplement.period_orders} 单，`}
+            {stamp(r.start).slice(0, 6)} 累计 {r.supplement.orders} 单。
+            <br />
+            <small>按 {stamp(r.supplement.as_of)} 同步的账本计算，保留原报告。</small>
+          </p>
+        )}
         <Sources r={r} />
       </section>
       <section>
@@ -170,11 +180,13 @@ function Brief({
           </>
         ) : (
           <p>
-            {!r.erp_date
-              ? '暂无可用于预测的销售单数据。'
-              : !r.ai
-                ? '智能分析暂未完成，本期只显示统计数据。'
-                : '本期没有足够依据给出预测范围。'}
+            {r.supplement
+              ? '出报告时销售尚未同步完整，本期未提供预测。'
+              : !r.erp_date
+                ? '暂无可用于预测的销售单数据。'
+                : !r.ai
+                  ? '智能分析暂未完成，本期只显示统计数据。'
+                  : '本期没有足够依据给出预测范围。'}
           </p>
         )}
         {r.actual != null && (
