@@ -305,10 +305,16 @@ def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app)
     with app.app_context():
         sales_fixture()
         end = rounded(MOMENT, 2)
+        bucket(end.date(), 959, 1, 2400, 0)
         run("UPDATE erp_state SET synced_at=?,error='offline'", (iso(end - timedelta(minutes=10)),))
         assert work(MOMENT, kind="business", retry=True)["business"] == "unconfigured"
         old = one("SELECT * FROM insight_reports")
         assert not json.loads(old["payload"])["erp_date"]
+        assert "15:50" in json.loads(old["payload"])["erp_status"]
+        prior = json.loads(old["facts"])
+        assert prior["business_preview"]["current"]["orders"] == 3
+        assert prior["business"] == {"status": "unavailable"}
+        assert "forecast_candidates" not in prior
         later = MOMENT + timedelta(hours=1)
         assert work(later, kind="business", retry=True)["business"] == "cached"
         assert one("SELECT generated_at FROM insight_reports")[0] == old["generated_at"]
@@ -318,7 +324,10 @@ def test_next_hour_fills_delayed_sales_only_once_without_changing_report_id(app)
         assert work(later, kind="business", retry=True)["business"] == "unconfigured"
         new = one("SELECT * FROM insight_reports")
         assert new["id"] == old["id"] and new["retrospective"] and not new["ai"]
-        assert json.loads(new["facts"])["business"]["current"]["orders"] == 3
+        facts = json.loads(new["facts"])
+        assert facts["business"]["current"]["orders"] == 4
+        assert facts["business"]["period_orders"] == 1 and "business_preview" not in facts
+        assert "新增 1 张销售单" in json.loads(new["payload"])["media"]
         assert work(later, kind="business", retry=True)["business"] == "cached"
         assert one("SELECT COUNT(*) FROM insight_reports")[0] == 1
 

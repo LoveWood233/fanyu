@@ -122,15 +122,33 @@ def _business(end, now, facts, stats, retrospective):
     # this exact cutoff, even if a later connection attempt failed.
     valid = overview["current"] is not None
     forecast = None
+    period = None
+    synced = stamp(overview["as_of"]) if overview["as_of"] else None
+    status = "本期没有可用的销售快照，未计算销售变化和预测。"
     if valid:
+        period = interval_count(end - 2 * HOUR, one("SELECT * FROM erp_state"))
         facts["business"] = facts_for_board(overview)
+        facts["business"]["period_orders"] = period
+        status = f"销售数据按单据日期统计，最近同步 {synced:%m/%d %H:%M}。"
         forecast = candidate_forecasts(end, now, replay=retrospective)
         if forecast:
             facts["forecast_candidates"] = forecast
     else:
         facts["business"] = {"status": "unavailable"}
+        if synced and end - 2 * HOUR < synced < end:
+            # The last known total is useful, but cannot stand in for a full slot.
+            partial = board(day, 7, now)
+            if partial["current"] and partial["as_of"] == overview["as_of"]:
+                facts["business_preview"] = {
+                    k: partial[k] for k in ("as_of", "basis", "current")
+                }
+                status = (
+                    f"销售数据仅同步至 {synced:%m/%d %H:%M}，当日已记录 "
+                    f"{partial['current']['orders']} 单。尚未覆盖本期末，未计算时段新增和预测。"
+                )
+    activity = f"新增 {period} 张销售单，" if period is not None else ""
     media = (
-        f"{stats['start'][11:16]}–{stats['end'][11:16]}，"
+        f"{stats['start'][11:16]}–{stats['end'][11:16]}，{activity}"
         f"{len(stats['people'])} 人上传 {stats['total']} 份素材，"
         f"入库 {len(stats['works'])} 条成片，站内播放 {stats['plays']} 次。"
     )
@@ -141,11 +159,7 @@ def _business(end, now, facts, stats, retrospective):
         erp_date=day.isoformat() if valid else None,
         advice="",
         forecast=None,
-        erp_status=(
-            f"销售数据按单据日期统计，最近同步 {stamp(overview['as_of']):%m/%d %H:%M}。"
-            if valid
-            else "本期没有可用的销售快照，未计算销售变化和预测。"
-        ),
+        erp_status=status,
         suggestions=["本期哪些员工提交了素材？", "有哪些新成片，引用了谁的素材？"],
     )
     if valid:
