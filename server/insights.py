@@ -89,10 +89,14 @@ def media():
     matched = bool(
         cached and cached["ai"] and json.loads(cached["facts"])["media"] == anonymized(stats)
     )
+    advice = ""
     if matched:
-        summary = ai.with_names(json.loads(cached["payload"])["summary"], identities())
+        payload = json.loads(cached["payload"])
+        summary = ai.with_names(payload["summary"], identities())
+        advice = payload.get("advice", "")
     stats.update(
         summary=summary,
+        advice=advice,
         ai=matched,
         generated_at=cached["generated_at"] if matched else None,
         latest_activity=activity,

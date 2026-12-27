@@ -18,6 +18,7 @@ type Report = {
   start: string
   end: string
   summary: string
+  advice?: string
   ai: boolean
   generated_at: string | null
   people: Contributor[]
@@ -176,6 +177,12 @@ export default function MediaBoard({
                   </small>
                 </div>
                 <p>{data.summary}</p>
+                {data.ai && data.advice && (
+                  <p>
+                    <b>AI 建议　</b>
+                    {data.advice}
+                  </p>
+                )}
                 {!data.total && latest && (latest.date !== date || latest.hour !== hour) && (
                   <button className="mb-link" onClick={() => select(latest)}>
                     前往最近一次有提交的时段 <ChevronRight size={15} />

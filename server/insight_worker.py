@@ -35,33 +35,49 @@ def rounded(now, hours=1):
     return now.replace(hour=now.hour - now.hour % hours, minute=0, second=0, microsecond=0)
 
 
-def media_summary(stats, *, names=True):
+def media_summary(stats, *, names=True, focus="people"):
+    """Let the editor prioritize facts, never infer an uploaded video is a finished work."""
     def who(person):
         return person["name"] if names else "U" + str(person["id"])
 
-    parts = [
-        f"当前启用员工 {stats['employees']} 人，本时段 {stats['participants']} 名员工上传 "
-        f"{stats['employee_total']} 份素材"
-    ]
+    def contributors(role):
+        group = [p for p in stats["people"] if p["role"] == role]
+        if not group:
+            return ""
+        entries = [f"{who(p)} {p['total']} 份" for p in group[:5]]
+        if len(group) > 5:
+            entries.append(f"另有 {len(group) - 5} 人")
+        return "（" + "、".join(entries) + "）"
+
+    people = (
+        f"当前启用员工 {stats['employees']} 人，{stats['participants']} 名员工上传 "
+        f"{stats['employee_total']} 份素材" + contributors("employee")
+    )
     admin_n = stats["total"] - stats["employee_total"]
     if admin_n:
-        parts.append(f"管理员另上传 {admin_n} 份")
-    if stats["people"]:
-        names_and_counts = [f"{who(p)} {p['total']} 份" for p in stats["people"][:5]]
-        if len(stats["people"]) > 5:
-            names_and_counts.append(f"另有 {len(stats['people']) - 5} 人")
-        parts.append("、".join(names_and_counts))
+        people += f"。管理员另上传 {admin_n} 份" + contributors("admin")
     owners = {}
     for item in stats["works"]:
-        key = item["name"] if names else "U" + str(item["user_id"])
-        owners[key] = owners.get(key, 0) + 1
+        uid = item["user_id"]
+        label = item["name"] if names else f"U{uid}"
+        owners[uid] = (label, owners.get(uid, (label, 0))[1] + 1)
+    works = "没有新入库成片"
     if owners:
-        parts.append("、".join(f"{k} 入库 {n} 条成片" for k, n in list(owners.items())[:5]))
-    else:
-        parts.append("没有新入库成片")
+        works = "、".join(f"{label} 入库 {n} 条成片" for label, n in list(owners.values())[:5])
+        if len(owners) > 5:
+            works += f"，另有 {len(owners) - 5} 人入库，共 {len(stats['works'])} 条"
+    sections = {"people": people, "works": works}
     if stats["ideas"] or stats["douyin"]:
-        parts.append(f"新增 {stats['ideas']} 条创意和 {stats['douyin']} 条视频推荐")
-    return "。".join(parts) + "。"
+        sections["ideas"] = f"新增 {stats['ideas']} 条创意和 {stats['douyin']} 条视频推荐"
+    if focus == "types" and stats["total"]:
+        counts = []
+        for key, label in (("image", "图片"), ("video", "视频"), ("voice", "人声"), ("audio", "音频")):
+            n = sum(p[key] for p in stats["people"])
+            if n:
+                counts.append(f"{label} {n} 份")
+        sections["types"] = "本期上传" + "、".join(counts)
+    first = focus if focus in sections and (focus != "works" or owners) else "people"
+    return "。".join([sections.pop(first), *sections.values()]) + "。"
 
 
 def anonymized(stats):
@@ -270,9 +286,9 @@ def generate(kind, end, now, *, replay=False, retry=False):
     try:
         if kind == "media":
             model, ref = ai.request_model(ai.MEDIA_TASK, facts, ai.MEDIA_SCHEMA)
-            if not model["summary"]:
-                raise ai.ServiceError("format")
-            result["summary"] = model["summary"]
+            result["summary"] = media_summary(stats, names=False, focus=model["focus"])
+            if stats["total"] or stats["works"] or stats["ideas"] or stats["douyin"]:
+                result["advice"] = ai.qualitative(model["advice"], [])
         else:
             ref = analyze_business(facts, result)
     except ai.ServiceError as e:

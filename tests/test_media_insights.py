@@ -102,6 +102,24 @@ def test_sources_and_plays(library):
     ]
 
 
+def test_uploaded_video_never_counts_as_a_finished_work(library):
+    from server.insight_worker import media_summary
+
+    add("video", 5, 1)
+    add("image", 15, 2)
+    stats = media_stats(START, START + HOUR)
+    for focus in ("people", "works", "types", "ideas"):
+        text = media_summary(stats, names=False, focus=focus)
+        assert "1 名员工上传 1 份素材（U2 1 份）" in text
+        assert "管理员另上传 1 份（U1 1 份）" in text
+        assert "没有新入库成片" in text and "入库 1 条成片" not in text
+        assert "私密" not in text
+    assert "图片 1 份、视频 1 份" in media_summary(stats, focus="types")
+    add("work", 45, 2)
+    result = media_summary(media_stats(START, START + HOUR), names=False, focus="works")
+    assert result.startswith("U2 入库 1 条成片") and "U1 入库" not in result
+
+
 def test_empty_and_bounded_model_input(library):
     stats = media_stats(START, START + HOUR)
     assert stats["total"] == stats["participants"] == stats["adopted"] == 0
