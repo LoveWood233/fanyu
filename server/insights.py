@@ -141,12 +141,24 @@ def erp():
         require(report, "找不到该期报告", 404)
         snapshot = json.loads(report["facts"])["business"]
         require(snapshot.get("current"), "这期报告没有销售快照。", 404)
+        # A backdated edit may change the ledger after a report was closed.
+        # Use the original cutoff so later sales do not look like corrections.
+        revised = board(
+            date.fromisoformat(snapshot["date"]), 1, clock(), until=stamp(report["end_at"])
+        )
+        revision = None
+        if revised["current"] and any(
+            revised["current"][field] != snapshot["current"][field]
+            for field in ("orders", "sales", "paid")
+        ):
+            revision = {"as_of": revised["as_of"], "current": revised["current"]}
         return localize_stores(
             dict(
                 snapshot,
                 status="snapshot",
                 report_id=int(rid),
                 end=report["end_at"],
+                revision=revision,
                 message="",
                 notes={},
                 generated_at=None,

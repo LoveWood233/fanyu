@@ -79,6 +79,14 @@
   padding: 6px 14px;
   border-radius: 12px;
 }
+.erp-revision {
+  padding: 12px 16px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.erp-revision p {
+  margin: 3px 0 0;
+}
 .erp-context {
   justify-content: flex-start;
   color: #617598;

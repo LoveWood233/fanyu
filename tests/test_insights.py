@@ -349,11 +349,17 @@ def test_archived_drilldown_and_replay_do_not_use_later_sales(app):
         assert info["forecast_candidates"]["bands"]["recent"] == [8, 29]
         assert "actual" not in info["forecast_candidates"]
         bucket(end.date(), end.hour * 60 + 5, 123, 10000, 123)
+    path = BASE + "/erp?report=" + str(row["id"])
+    assert cli.get(path).get_json()["revision"] is None
+    with app.app_context():
         bucket(end.date(), 793, 11, 3000, 0)
     page = cli.get(BASE + "/report").get_json()["report"]
     assert page["actual"] == 124 and page["forecast"] is None
-    frozen = cli.get(BASE + "/erp?report=" + str(row["id"])).get_json()
+    frozen = cli.get(path).get_json()
     assert frozen["status"] == "snapshot" and frozen["current"]["orders"] == 1
+    assert frozen["revision"]["current"]["orders"] == 12
+    assert frozen["revision"]["current"]["sales"] == 390
+    assert frozen["revision"]["current"]["paid"] == 1
     assert not frozen["can_analyze"] and frozen["end"] == iso(end)
     updated = cli.get(BASE + "/erp?date=" + end.date().isoformat()).get_json()
     assert updated["current"]["orders"] == 136

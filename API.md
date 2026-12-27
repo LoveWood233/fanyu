@@ -108,7 +108,7 @@
 | --- | --- |
 | `GET /insights/overview` | 工作台上的报告标题、统计截止时刻和销售同步状态 |
 | `GET /insights/media` | 最近完整一小时。可传 `date=YYYY-MM-DD` 和 `hour=day` 或 0 至 23，`span=2` 用于两小时简报溯源 |
-| `GET /insights/erp` | 可指定 `date` 和 `days=7`、`30` 或 `90`。传 `report=报告编号` 时读取生成简报时保存的销售快照 |
+| `GET /insights/erp` | 可指定 `date` 和 `days=7`、`30` 或 `90`。传 `report=报告编号` 读取冻结的销售快照。如按原截止时点重算有差异，`revision` 另附同步时间和更新值，原快照保持不变 |
 | `POST /insights/erp/notes` | 按 JSON 中的 `date` 和 `days` 生成或复用四项指标的总结与建议 |
 | `GET /insights/report` | 选择最新或 `id` 指定的报告，返回最近 180 期索引和本人该期最近 60 条消息 |
 | `POST /insights/chat` | 提交整数 `report_id` 和 1 至 1000 字的 `question`。按管理员和报告隔离，使用当期快照及最近 10 条对话，回答成功后一起保存 |

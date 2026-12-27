@@ -48,13 +48,17 @@ const stamp = (date: string) => china.format(new Date(date)).slice(5).replace('-
 const short = (date: string) => date.slice(5).replace('-', '/')
 const number = (n: number | null) =>
   n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+const yuan = (n: number | null) =>
+  n == null
+    ? '金额缺失'
+    : n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
 
 function value(key: Metric, n: number | null) {
   if (n == null) return '—'
   if (key === 'rate') return number(n) + '%'
   if (key === 'orders') return number(n) + ' 单'
   if (key === 'sales' && Math.abs(n) >= 10000) return number(n / 10000) + ' 万元'
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' 元'
+  return yuan(n)
 }
 
 function Change({
@@ -365,18 +369,38 @@ function Ledger({ data }: { data: Report }) {
 }
 
 export function SalesSnapshot({ id }: { id: string }) {
-  const { data, error, busy, retry } = useLoad<Report & { end: string }>('/insights/erp?report=' + id)
+  const { data, error, busy, retry } = useLoad<
+    Report & { end: string; revision?: { as_of: string; current: Point } | null }
+  >('/insights/erp?report=' + id)
   if (busy) return <Spinner />
   if (error || !data) return <ErrorLine error={error || '本期销售快照暂不可用'} retry={retry} />
+  const original = data.current
+  const updated = data.revision?.current
   return (
     <div className="erp-board">
       <div className="erp-row erp-tools">
         <h2>销售快照 · 截至 {stamp(data.end)}</h2>
-        <a href="#insights/erp">
-          查看最新数据 <ChevronRight size={15} />
+        <a href={'#insights/erp/' + data.date}>
+          查看 {short(data.date)} 账本 <ChevronRight size={15} />
         </a>
       </div>
-      <div className="erp-context">{data.basis} 本页保留生成该期简报时的统计结果。</div>
+      <div className="erp-context">
+        本页保留生成该期报告时的统计结果。{data.basis}
+      </div>
+      {data.revision && original && updated && (
+        <section className="erp-alert erp-revision">
+          <strong>账本有更新</strong> · 按原截止时点重算（{stamp(data.revision.as_of)} 同步）
+          {original.orders !== updated.orders && (
+            <p>销售单从 {number(original.orders)} 单变为 {number(updated.orders)} 单</p>
+          )}
+          {original.sales !== updated.sales && (
+            <p>销售额从 {yuan(original.sales)} 变为 {yuan(updated.sales)}</p>
+          )}
+          {original.paid !== updated.paid && (
+            <p>标记已收款的单据从 {number(original.paid)} 单变为 {number(updated.paid)} 单</p>
+          )}
+        </section>
+      )}
       <Ledger data={data} />
     </div>
   )
