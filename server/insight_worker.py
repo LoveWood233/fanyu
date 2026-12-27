@@ -16,6 +16,7 @@ from .erp_insights import (
     facts_for_board,
     interval_count,
     note_values,
+    observations,
     report_sales,
     stamp,
     verified_metrics,
@@ -112,13 +113,8 @@ def update_notes(snapshot, now):
     if not ai.configured():
         raise ai.ServiceError("unconfigured")
     inputs = facts_for_board(snapshot)
-    notes, reference = ai.request_model(ai.ERP_TASK, inputs, ai.NOTES_SCHEMA)
-    for key, obj in notes.items():
-        metric = inputs["verified"].get(key)
-        summary = ai.qualitative(obj["summary"], inputs["stores"])
-        if not summary and metric:
-            summary = metric["title"] + ("，" + metric["change"] if metric["change"] else "。")
-        obj["summary"] = summary or "本期缺少可用数据。"
+    notes, reference = ai.request_model(ai.ERP_TASK, inputs, ai.notes_schema(observations(inputs)))
+    for obj in notes.values():
         obj["advice"] = ai.qualitative(obj["advice"], inputs["stores"])
         if not obj["advice"]:
             raise ai.ServiceError("format")
@@ -233,10 +229,14 @@ def analyze_business(facts, result):
     sales = facts["business"]
     metrics = verified_metrics(sales)
     inputs = facts | {"business": sales | {"verified": metrics}}
-    model, ref = ai.request_model(ai.BUSINESS_TASK, inputs, ai.BUSINESS_SCHEMA)
+    media = facts["media"]
+    choices = [f"当前启用员工 {media['employees']} 人，本期 {media['participants']} 名员工投稿。"]
+    if metrics:
+        for candidates in observations(inputs["business"]).values():
+            choices.extend(candidates[1:])
+    model, ref = ai.request_model(ai.BUSINESS_TASK, inputs, ai.business_schema(choices))
     focus = metrics.get(model["focus"]) or metrics.get("orders")
     support = metrics.get(model["support"])
-    media = facts["media"]
     title = f"{media['total']} 份素材，{media['work_count']} 条新成片"
     summary = ""
     if focus:
@@ -244,8 +244,8 @@ def analyze_business(facts, result):
         summary = focus["change"]
         if support and support is not focus:
             summary += support["title"] + ("，" + support["change"] if support["change"] else "。")
-    stores = sales.get("stores", [])
-    summary += ai.qualitative(model["summary"], stores)
+    stores = facts.get("business_preview", sales).get("stores", [])
+    summary += model["summary"]
     advice = ai.qualitative(model["advice"], stores)
     if not summary or not advice or not model["questions"]:
         raise ai.ServiceError("format")

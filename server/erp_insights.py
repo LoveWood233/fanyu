@@ -267,6 +267,55 @@ def verified_metrics(view):
     return verified
 
 
+def observations(view):
+    """Comparable statements for the editor, derived from the very same dashboard."""
+    current, previous = view["current"], view["previous"]
+    values = view["verified"]
+    options = {}
+    for key in METRICS:
+        metric = values.get(key)
+        if metric:
+            change = metric["change"]
+            options[key] = [metric["title"] + ("，" + change if change else "。")]
+        else:
+            options[key] = ["缺少计算这项指标所需的数据。"]
+
+    # A qualitative comparison must agree with both displayed series as well.
+    if previous:
+        directions = {}
+        for key, label in (("sales", "销售额"), ("orders", "单量"), ("avg", "单均金额")):
+            a, b = current[key], previous[key]
+            if a is not None and b is not None:
+                directions[key] = label + ("增加" if a > b else "减少" if a < b else "持平")
+        for first, second in (("sales", "orders"), ("orders", "avg"), ("avg", "sales")):
+            if first in directions and second in directions:
+                options[first].append(
+                    f"{view['comparison']}，{directions[first]}，{directions[second]}。"
+                )
+    n = current["orders"]
+    if n:
+        options["rate"].append(
+            f"{n} 单中有 {current['paid']} 单标为已收款，{n - current['paid']} 单未标记。"
+        )
+    stores = view["stores"]
+    if stores and n and sum(s["orders"] for s in stores) == n:
+        top = max(stores, key=lambda s: s["orders"])
+        if top["store_id"] > 0:
+            label = f"门店 {top['store_id']}"
+            options["orders"].append(f"{label}有 {top['orders']} 单，占当日单量的 {top['orders']/n:.1%}。")
+            if top["sales"] is not None and "avg" in values:
+                options["avg"].append(
+                    f"{label}有 {top['orders']} 单，单均 {top['sales']/top['orders']:,.2f} 元。"
+                )
+        if "sales" in values and all(s["sales"] is not None for s in stores):
+            best = max(stores, key=lambda s: s["sales"])
+            if best["store_id"] > 0:
+                options["sales"].append(
+                    f"门店 {best['store_id']} 销售额最高，为 {best['sales']:,.2f} 元。"
+                )
+    return options
+
+
 def facts_for_board(result):
     keep = ("date", "as_of", "status", "comparison", "basis", "current", "previous", "series")
     return {k: result[k] for k in keep} | {

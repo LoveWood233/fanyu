@@ -213,6 +213,48 @@ def test_period_activity_separates_ideas_uploads_and_missing_values(app):
         assert "素材减少 1 份，创意减少 1 条" in text
 
 
+def test_observation_choices_follow_orders_and_average_independently():
+    from server.erp_insights import observations, verified_metrics
+    from server.insight_ai import notes_schema
+
+    view = dict(
+        current=dict(orders=119, paid=109, rate=91.6, sales=317059.50, avg=2664.37),
+        previous=dict(orders=132, paid=130, rate=98.48, sales=527708.25, avg=3997.79),
+        comparison="较上周同期",
+        stores=[],
+    )
+    view["verified"] = verified_metrics(view)
+    options = observations(view)
+    assert "较上周同期，单量减少，单均金额减少。" in options["orders"]
+    assert "119 单中有 109 单标为已收款，10 单未标记。" in options["rate"]
+    schema = notes_schema(options)
+    for name, field in schema["properties"].items():
+        assert field["properties"]["summary"]["enum"] == options[name]
+        assert not any("单量增加" in choice for choice in options[name])
+    view["previous"]["orders"] = 108
+    view["verified"] = verified_metrics(view)
+    assert "较上周同期，单量增加，单均金额减少。" in observations(view)["orders"]
+
+
+def test_observation_boundaries_for_unknown_amounts_partial_stores_and_zero(app):
+    from server.erp_insights import facts_for_board, observations
+
+    with app.app_context():
+        sales_fixture()
+        inputs = facts_for_board(board(MOMENT.date(), 7, MOMENT))
+        readings = observations(inputs)
+        assert any("门店 1" in item for item in readings["orders"])
+        inputs["stores"] = inputs["stores"][:1]
+        assert not any("门店" in item for item in observations(inputs)["orders"])
+        bucket(MOMENT.date(), 850, 1, None, 1)
+        missing = observations(facts_for_board(board(MOMENT.date(), 7, MOMENT)))
+        assert missing["sales"] == missing["avg"] == ["缺少计算这项指标所需的数据。"]
+        run("DELETE FROM erp_buckets WHERE day=?", (MOMENT.date().isoformat(),))
+        empty = observations(facts_for_board(board(MOMENT.date(), 7, MOMENT)))
+        assert empty["rate"] == ["缺少计算这项指标所需的数据。"]
+        assert "0 张销售单" in empty["orders"][0]
+
+
 def test_closed_days_stay_whole_at_midnight_and_during_an_outage(app):
     from server.erp_insights import can_analyze
 
