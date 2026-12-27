@@ -21,6 +21,7 @@ type Forecast = {
   method: string
   series: { at: string; value: number }[]
 }
+type OrderRevision = { original: number; orders: number; as_of: string }
 type Report = {
   id: number
   start: string
@@ -35,6 +36,8 @@ type Report = {
   media: string
   erp_status: string
   supplement?: { as_of: string; orders: number; period_orders: number | null }
+  period_revision?: OrderRevision
+  actual_revision?: OrderRevision
   forecast: Forecast | null
   actual: number | null
   suggestions: string[]
@@ -61,6 +64,12 @@ function comparison(f: Forecast, actual: number) {
   if (actual < f.low) return '低于下限 ' + (f.low - actual) + ' 单'
   if (actual > f.high) return '高于上限 ' + (actual - f.high) + ' 单'
   return '在区间内'
+}
+
+function activity(r: Report) {
+  const update = r.period_revision
+  if (!update) return r.media
+  return r.media + '\n' + stamp(update.as_of) + ' 同步后，本时段新增单量更新为 ' + update.orders + ' 单。'
 }
 
 function Sources({ r }: { r: Report }) {
@@ -168,8 +177,8 @@ function Brief({
             {r.advice}
           </p>
         )}
-        {r.media && <p className="br-media">{r.media}</p>}
-        {r.erp_status && <small>{r.erp_status}</small>}
+        {r.media && <p className="br-media">{activity(r)}</p>}
+        {r.erp_status && <small>{r.erp_status.replace('最近同步', '报告取数时间')}</small>}
         {r.supplement && (
           <p>
             <b>销售补算　</b>
@@ -211,6 +220,11 @@ function Brief({
             <b>实际新增 {r.actual} 单</b>
             {f && ' · ' + comparison(f, r.actual)}
           </p>
+        )}
+        {r.actual_revision && (
+          <small>
+            {time(r.next_at)} 报告为 {r.actual_revision.original} 单 · 账本同步于 {stamp(r.actual_revision.as_of)}
+          </small>
         )}
         <div className="br-row">
           <small>
@@ -285,7 +299,7 @@ function Conversation({
             <p>
               <b>{stamp(r.end)} · 本期数据</b>
               <br />
-              {r.media}
+              {activity(r)}
             </p>
             <Sources r={r} />
           </div>
@@ -396,7 +410,7 @@ function Archive({ items, select }: { items: Report[]; select: (id: number) => v
           </button>
         )
       })}
-      <small>每个时段结束后展示实际结果。历史复盘的回算值仅供参考。</small>
+      <small>时段结束后按最新账本显示实际单量，后续补录和改单会更新结果。历史回算仅供参考。</small>
     </div>
   )
 }

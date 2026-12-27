@@ -502,6 +502,31 @@ def test_archived_drilldown_and_replay_do_not_use_later_sales(app):
     assert cli.get(BASE + "/erp?report=98765").status_code == 404
 
 
+def test_revised_interval_agrees_across_both_briefs_and_their_followups(app):
+    cli = admin_client(app)
+    with app.app_context():
+        sales_fixture()
+        end = rounded(MOMENT, 2)
+        bucket(end.date(), 855, 2, 1200, 1)
+        for cutoff in [end - timedelta(hours=2), end]:
+            generate("business", cutoff, MOMENT, replay=True)
+        first, following = insights.query("SELECT * FROM insight_reports ORDER BY end_at")
+        def report(row):
+            return cli.get(BASE + "/report?id=" + str(row["id"])).get_json()["report"]
+
+        assert report(first)["actual"] == 2 and "actual_revision" not in report(first)
+        assert "period_revision" not in report(following)
+        bucket(end.date(), 959, 4, 1800, 3)
+        bucket(end.date(), 960, 10, 2300, 6)
+        expected = {"original": 2, "orders": 6, "as_of": iso(MOMENT)}
+        assert report(first)["actual"] == 6
+        for row, key in [(first, "actual_revision"), (following, "period_revision")]:
+            assert report(row)[key] == expected
+            assert insights.chat_context(row, [])["report"][key] == expected
+            assert dict(one("SELECT * FROM insight_reports WHERE id=?", (row["id"],))) == dict(row)
+        assert report(following)["actual"] is None
+
+
 def test_notes_match_all_dates_stores_and_period(app):
     from server.erp_insights import note_values
 

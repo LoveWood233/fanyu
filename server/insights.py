@@ -9,7 +9,9 @@ from flask import Blueprint, current_app, g, request
 from . import insight_ai as ai
 from .common import Problem, admin, data, field, require, web_only
 from .db import audit, one, query, run, transaction
-from .erp_insights import CHINA, HOUR, board, can_analyze, report_sales, stamp, sync_state, verified_metrics
+from .erp_insights import (
+    CHINA, HOUR, board, can_analyze, interval_count, report_sales, stamp, sync_state, verified_metrics,
+)
 from .insight_worker import (
     anonymized,
     history_result,
@@ -228,6 +230,26 @@ def messages(report_id):
     ]
 
 
+def add_order_updates(result, end_at, state):
+    """Compare each interval with the report that originally counted it."""
+    end = stamp(end_at)
+    for row in query(
+        "SELECT end_at,facts FROM insight_reports WHERE kind='business' AND end_at IN (?,?)",
+        (end_at, iso(end + 2 * HOUR)),
+    ):
+        original = json.loads(row["facts"])["business"].get("period_orders")
+        if original is None:
+            continue
+        same = row["end_at"] == end_at
+        orders = interval_count(end - 2 * HOUR, state) if same else result["actual"]
+        if orders is not None and orders != original:
+            result["period_revision" if same else "actual_revision"] = {
+                "original": original,
+                "orders": orders,
+                "as_of": state["synced_at"],
+            }
+
+
 @bp.get("/insights/report")
 def report():
     now, names = clock(), identities()
@@ -250,6 +272,8 @@ def report():
             )
             require(old, "找不到该期报告", 404)
             current = history_result(old, names, state)
+    if current:
+        add_order_updates(current, current["end"], state)
     if current and not current["erp_date"]:
         supplement = later_sales(current["end"])
         if supplement:
@@ -272,12 +296,14 @@ def report():
 
 
 def chat_context(row, conversation):
+    state = one("SELECT * FROM erp_state WHERE id=1")
     context = {
         "end": row["end_at"],
         "snapshot": json.loads(row["facts"]),
-        "report": report_with_actual(row, one("SELECT * FROM erp_state WHERE id=1")),
+        "report": report_with_actual(row, state),
         "conversation": conversation,
     }
+    add_order_updates(context["report"], row["end_at"], state)
     sales = context["snapshot"]["business"]
     if sales.get("current"):
         sales["verified"] = verified_metrics(sales)

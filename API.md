@@ -110,7 +110,7 @@
 | `GET /insights/media` | 最近完整一小时。可传 `date=YYYY-MM-DD` 和 `hour=day` 或 0 至 23，`span=2` 用于两小时简报溯源 |
 | `GET /insights/erp` | 可指定 `date` 和 `days=7`、`30` 或 `90`。传 `report=报告编号` 读取冻结的销售快照。如按原截止时点重算有差异，`revision` 另附同步时间和更新值，原快照保持不变 |
 | `POST /insights/erp/notes` | 按 JSON 中的 `date` 和 `days` 生成或复用四项指标的总结与建议 |
-| `GET /insights/report` | 选择最新或 `id` 指定的报告，返回最近 180 期索引和本人该期最近 60 条消息 |
+| `GET /insights/report` | 选择最新或 `id` 指定的报告，返回最近 180 期索引和本人该期最近 60 条消息。若账本与时段结束报告的新增单量不同，选中报告以 `period_revision`（本期）和 `actual_revision`（下一期）提供原数、更新值与同步时间 |
 | `POST /insights/chat` | 提交整数 `report_id` 和 1 至 1000 字的 `question`。按管理员和报告隔离，结合原快照、同一截止时点的补录、下一时段已同步的实际单量及最近 10 条对话回答。回答成功后一起保存 |
 
 销售状态为 `live`、`stale`、`unavailable`、`quiet` 或 `snapshot`，分别指已同步、有延迟、未取得数据、近期无有效销售记录和本期固定快照。空值表示没有可用数据。报告的 `ai` 标明是否实际取得模型结果，`retrospective` 表示事后复盘，`actual` 在对应时段完整同步后计算。历史回算与事前预测分开标注。
