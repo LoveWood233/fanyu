@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS erp_buckets (
     orders INTEGER NOT NULL, sales_cents INTEGER, paid INTEGER NOT NULL, received_cents INTEGER,
     PRIMARY KEY(day,store,minute)
 ) STRICT, WITHOUT ROWID;
+-- The reporter reads the whole rolling history at once. Only counts and time buckets.
+CREATE TABLE IF NOT EXISTS forecast_history (
+    id INTEGER PRIMARY KEY CHECK(id=1), first_day TEXT NOT NULL,
+    synced_at TEXT NOT NULL, payload BLOB NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS insight_reports (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK(kind IN ('media','business')),

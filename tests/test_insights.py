@@ -1,5 +1,6 @@
 """Independent, offline boundary checks. No provider responses are simulated here."""
 
+import gzip
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -8,8 +9,10 @@ import pytest
 
 from server import auth, insights
 from server.app import bootstrap, create_app
-from server.db import init_db, one, run
+from server.db import conn, init_db, one, run
 from server.erp_insights import CHINA, board, candidate_forecasts, interval_count
+from server.forecast import slot_id
+from server.forecast_store import refresh
 from server.insight_ai import redact_question, with_names
 from server.insight_worker import generate, iso, rounded, work
 
@@ -44,7 +47,17 @@ def bucket(day, minute, count, amount, paid, store=1):
 
 
 def sales_fixture():
+    # The sales ledger and the time each order became usable are different inputs.
     today = MOMENT.date()
+    postings = []
+    for i in range(1, 181):
+        day = today - i * DAY
+        for slot, orders in ((2, 1), (8, i)):
+            postings.append([day.isoformat(), slot, slot_id(day, slot), orders])
+    run(
+        "INSERT INTO forecast_history VALUES(1,?,?,?)",
+        ((today - 180 * DAY).isoformat(), iso(MOMENT), gzip.compress(json.dumps(postings).encode())),
+    )
     run(
         "INSERT INTO erp_state(id,first_day,last_day,synced_at) VALUES(1,?,?,?)",
         ((today - 119 * DAY).isoformat(), today.isoformat(), iso(MOMENT)),
@@ -284,7 +297,8 @@ def test_closed_days_stay_whole_at_midnight_and_during_an_outage(app):
         assert not board(midnight.date(), 7, MOMENT, until=rounded(MOMENT, 2))["current"]
         assert candidate_forecasts(rounded(MOMENT, 2), MOMENT, replay=True) is None
         end = rounded(MOMENT, 2) - DAY
-        assert candidate_forecasts(end, MOMENT, replay=True)["bands"]["recent"] == [8, 29]
+        candidates = candidate_forecasts(end, MOMENT, replay=True)
+        assert [x[0] for x in candidates["inputs"]["weeks"][:4]] == [8, 15, 22, 29]
 
 
 def test_two_hour_history_uses_prior_weeks_only(app):
@@ -292,8 +306,8 @@ def test_two_hour_history_uses_prior_weeks_only(app):
         sales_fixture()
         at = rounded(MOMENT, 2)
         candidates = candidate_forecasts(at, MOMENT)
-        assert candidates["bands"] == {"history": [7, 56], "recent": [7, 28]}
-        assert [x["value"] for x in candidates["samples"]] == [7, 14, 21, 28, 35, 42, 49, 56]
+        assert [x[0] for x in candidates["inputs"]["weeks"]] == [7, 14, 21, 28, 35, 42, 49, 56]
+        assert candidates["calibration"][2] == 84
         assert all(x["at"] <= iso(at) for x in candidates["series"])
         state = one("SELECT * FROM erp_state")
         assert interval_count(at, state) is None
@@ -301,6 +315,42 @@ def test_two_hour_history_uses_prior_weeks_only(app):
         assert candidate_forecasts(at - 2 * DAY, MOMENT) is None
         run("UPDATE erp_state SET error='sync error'")
         assert candidate_forecasts(at, MOMENT) is None
+
+
+def test_new_forecast_requires_fresh_history_and_no_future_day_filter(app):
+    with app.app_context():
+        sales_fixture()
+        end = rounded(MOMENT, 2)
+        before = candidate_forecasts(end, MOMENT)
+        # An invalid late posting prevents the daily breakdown from being shown,
+        # but must not retroactively exclude this slot from the decision set.
+        bucket(end.date(), -1, 1, 400, 1)
+        generate("business", end, MOMENT, replay=True)
+        facts = json.loads(one("SELECT facts FROM insight_reports")[0])
+        assert facts["business"]["status"] == "unavailable"
+        assert facts["forecast_candidates"]["inputs"] == before["inputs"]
+        run("UPDATE forecast_history SET synced_at=?", (iso(end - DAY),))
+        assert candidate_forecasts(end, MOMENT) is None
+        run("DELETE FROM forecast_history")
+        assert candidate_forecasts(end, MOMENT, replay=True) is None
+
+
+def test_prediction_cache_is_reused_then_retained_on_read_failure(app):
+    with app.app_context():
+        sales_fixture()
+        original = one("SELECT * FROM forecast_history")
+        refresh(conn(), MOMENT, lambda: pytest.fail("already refreshed"))
+        later = MOMENT + timedelta(hours=2)
+        run("UPDATE erp_state SET synced_at=?", (iso(later),))
+
+        def unavailable():
+            raise ConnectionError()
+
+        with pytest.raises(ConnectionError):
+            refresh(conn(), later, unavailable)
+        assert one("SELECT * FROM forecast_history") == original
+        assert candidate_forecasts(rounded(later, 2), later) is None
+        assert candidate_forecasts(rounded(MOMENT, 2), later, replay=True)
 
 
 def test_hour_rollover_and_real_report_selection(app):
@@ -474,7 +524,7 @@ def test_archived_drilldown_and_replay_do_not_use_later_sales(app):
         row = one("SELECT * FROM insight_reports")
         info = json.loads(row["facts"])
         assert info["business"]["current"]["orders"] == 1
-        assert info["forecast_candidates"]["bands"]["recent"] == [8, 29]
+        assert [v[0] for v in info["forecast_candidates"]["inputs"]["weeks"][:4]] == [8, 15, 22, 29]
         assert "actual" not in info["forecast_candidates"]
         bucket(end.date(), end.hour * 60 + 5, 123, 10000, 123)
     path = BASE + "/erp?report=" + str(row["id"])

@@ -1,9 +1,9 @@
 """Read the local, aggregated sales cache. No SQL Server credentials in the web process."""
 
+import gzip
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from statistics import median
 
 from .db import one, query
 from .media_insights import CHINA
@@ -357,35 +357,33 @@ def interval_count(start: datetime, state):
 
 
 def candidate_forecasts(end: datetime, now: datetime, *, replay=False):
-    """Forecast options from prior weeks only. The model selects a band, never invents sales."""
+    """Gate on actual sync coverage, then build a separate, time-limited prediction input."""
+    from .forecast import LOOKBACK, Timeline, slot_id
+
     state, status, _ = sync_state(now)
     if not state or not state["synced_at"] or end > min(now, stamp(state["synced_at"])):
         return None
     if not replay and (status != "live" or now - end > timedelta(minutes=15)):
         return None
-    if not one(
-        "SELECT 1 FROM erp_buckets WHERE day>=? AND day<? LIMIT 1",
-        ((end.date() - 7 * DAY).isoformat(), end.date().isoformat()),
-    ):
+    history = one("SELECT * FROM forecast_history WHERE id=1")
+    if not history or stamp(history["synced_at"]) < end:
         return None
-    samples = []
-    for i in range(1, 9):
-        slot = end - i * 7 * DAY
-        value = interval_count(slot, state)
-        if value is not None:
-            samples.append({"date": slot.date().isoformat(), "value": value})
-    if len(samples) < 4 or not any(v["value"] for v in samples):
+    start = (end.date() - LOOKBACK * DAY).isoformat()
+    if start < history["first_day"]:
+        return None
+    cutoff = slot_id(end.date(), end.hour // 2)
+    rows = json.loads(gzip.decompress(history["payload"]))
+    timeline = Timeline(r for r in rows if r[0] >= start and r[2] is not None and r[2] < cutoff)
+    inputs = timeline.inputs(cutoff)
+    if not inputs:
+        return None
+    calibration = timeline.calibration(cutoff)
+    if not calibration:
         return None
     series = []
     for i in range(5, 0, -1):
-        at = end - i * 2 * HOUR
-        count = interval_count(at, state)
-        if count is not None:
-            series.append({"at": (at + 2 * HOUR).isoformat(), "value": count})
-    all_values = sorted(v["value"] for v in samples)
-    recent = [v["value"] for v in samples[:4]]
-    bands = {
-        "history": [min(all_values), max(all_values)],
-        "recent": [min(recent), max(recent)],
-    }
-    return dict(samples=samples, bands=bands, series=series, median=median(all_values))
+        value = timeline.count(cutoff - i, cutoff)
+        if value is not None:
+            at = end - (i - 1) * 2 * HOUR
+            series.append({"at": at.isoformat(), "value": value})
+    return dict(inputs=inputs, calibration=calibration, series=series)

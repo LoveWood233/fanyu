@@ -114,3 +114,5 @@
 | `POST /insights/chat` | 提交整数 `report_id` 和 1 至 1000 字的 `question`。按管理员和报告隔离，结合原快照、同一截止时点的补录、下一时段已同步的实际单量及最近 10 条对话回答。回答成功后一起保存 |
 
 销售状态为 `live`、`stale`、`unavailable`、`quiet` 或 `snapshot`，分别指已同步、有延迟、未取得数据、近期无有效销售记录和本期固定快照。空值表示没有可用数据。报告的 `ai` 标明是否实际取得模型结果，`retrospective` 表示事后复盘，`actual` 在对应时段完整同步后计算。历史回算与事前预测分开标注。
+
+经营报告的 `forecast` 估计从 `end` 到 `next_at` 的新增销售单数。`low` 和 `high` 包含端点，`actual` 随账本更新。新版另有 `version=2`、中心估计 `point` 和用于估计区间的历史误差数量 `calibration_count`。新版 `series` 只显示截止时点已入账的历史单数，可能低于补录后的单量。旧报告仅有区间，不补写中心。未生成预测时 `forecast` 为 null，可选的 `forecast_note` 解释服务异常。预测和实际单量的[回测口径](deploy/insights.md#销售单量回测)分别定义。

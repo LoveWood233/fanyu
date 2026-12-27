@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 
 from flask import Blueprint, current_app, g, request
 
-from . import insight_ai as ai
+from . import forecast, insight_ai as ai
 from .common import Problem, admin, data, field, require, web_only
 from .db import audit, one, query, run, transaction
 from .erp_insights import (
@@ -304,6 +304,7 @@ def chat_context(row, conversation):
         "conversation": conversation,
     }
     add_order_updates(context["report"], row["end_at"], state)
+    context["snapshot"].pop("forecast_candidates", None)
     sales = context["snapshot"]["business"]
     if sales.get("current"):
         sales["verified"] = verified_metrics(sales)
@@ -357,7 +358,9 @@ def chat():
     conversation.append({"role": "user", "content": redact(text)})
     context = chat_context(row, conversation)
     try:
-        answer, _ = ai.request_model(ai.CHAT_TASK, context, ai.obj(answer=ai.TEXT), tokens=3200)
+        answer, _ = ai.request_model(
+            ai.CHAT_TASK, context, ai.obj(answer=ai.TEXT), tokens=3200, model=forecast.MODEL
+        )
     except ai.ServiceError as exc:
         if str(exc) == "http_429":
             raise Problem("智能分析暂时繁忙，请稍后重试。", 429) from None

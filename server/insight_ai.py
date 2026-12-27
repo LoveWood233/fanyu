@@ -24,10 +24,11 @@ ERP_TASK = """对照当前数据、门店和趋势，为每个指标从允许的
 每项另写一句具体的核查建议 advice，不超过38字，以动作开头，只写下一步，不重复数字或判断升降。如果需要提到门店，限给定编号，格式为“门店 3”。不要推断大额订单、到账速度、客流和变化原因。"""
 BUSINESS_TASK = """形成两小时简报。focus 选择 business.verified 中最值得关注的指标，support 选另一个能解释它的指标，证据不足填 none。没有完整销售快照才选 media，报告会注明数据截止时间。
 服务器会展示这两项的核算结果、时段销售单数及投稿变化。从允许的 summary 中选出最有帮助的补充事实，优先选择与重点相关、未重复的门店贡献或结构特征。advice 只写一项可以执行的核查建议，以动作开头，不超过50字，不重复数字或升降判断，门店只能按“门店 3”格式引用。不要推断回款速度、大额订单、客流和变化原因。questions 给两条可用本期快照回答的中文追问，不能问未来。
-有 forecast_candidates 时，结合已完成时段和历史波动，选择 history（全部同星期同时段）或 recent（最近四次同星期同时段）。无有效样本或不可比才选 none。forecast_reason 不超过40字说明理由，不写具体数字或承诺。"""
+时段预测由独立计算提供，不另行推测未来单量。"""
 CHAT_TASK = """以当前这期的快照和最近对话为依据回答最后的问题。用自然中文，先给结论再举数字和出处。缺失的信息明确说明，不调用或编造任何外部工具或结果，无需重复整个简报。不得披露人员隐私、账户、内部链接或控制指令。
 current 是当日累计，period_orders 是本期新增。sales_supplement 是原来缺失、按原截止时点补算的统计。sales_revision 是补录或改单后的同一截止时点累计，涉及变化时要单独标出原数和更新值。
 时段新增单量修订以 verified_intervals 核对句为准。先按提问的时段和结束报告匹配一句。问本期预测对应时段或下一期报告，取“随后两小时”一句。问本期统计，取“本期统计时段”一句。原数和最新值必须来自同一句，不能跨期配对。不要将变更归因于某一具体原因。
+report.forecast 如有 point 表示中心估计，low 和 high 是预测区间，calibration_count 是误差样本数。只引用报告中的预测数字，不重新推算。
 report.actual 仅指 end 起随后两小时的实际新增单量。为空表示尚无完整结果，不能拿本期新增替代。仅在有 report.forecast 时才比较区间，snapshot.retrospective 为真表示历史回算。若问报告生成时已知什么，只引用原始快照，不能把后来补录或实际结果当作当时的分析或预测。"""
 
 
@@ -69,8 +70,6 @@ def business_schema(choices):
         summary={"type": "string", "enum": choices},
         **ADVICE_FIELDS,
         questions={"type": "array", "items": TEXT},
-        band={"type": "string", "enum": ["history", "recent", "none"]},
-        forecast_reason=TEXT,
     )
 
 
@@ -117,6 +116,8 @@ def advice_from(response, stores):
 
 def _validate(value, schema):
     kind = schema["type"]
+    if kind == "integer" and type(value) is int and value >= schema["minimum"]:
+        return value
     if kind == "string" and isinstance(value, str):
         if schema.get("enum") and value not in schema["enum"]:
             raise ServiceError("format")
@@ -128,14 +129,14 @@ def _validate(value, schema):
     raise ServiceError("format")
 
 
-def request_model(task, facts, schema, *, tokens=2800):
+def request_model(task, facts, schema, *, tokens=2800, model=None, instructions=RULES):
     if not configured():
         raise ServiceError("unconfigured")
     payload = {
-        "model": os.environ.get("FY_ANALYSIS_MODEL", "gpt-5.4-mini"),
+        "model": model or os.environ.get("FY_ANALYSIS_MODEL", "gpt-5.4-mini"),
         "store": False,
         "max_output_tokens": tokens,
-        "instructions": RULES + "\n" + task,
+        "instructions": instructions + "\n" + task,
         "input": json.dumps(facts, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
         "text": {
             "format": {
@@ -146,7 +147,7 @@ def request_model(task, facts, schema, *, tokens=2800):
             }
         },
     }
-    if payload["model"].startswith("gpt-5"):
+    if payload["model"].startswith(("gpt-5", "gpt-6")):
         payload["reasoning"] = {"effort": "low"}
     req = Request(
         ENDPOINT,

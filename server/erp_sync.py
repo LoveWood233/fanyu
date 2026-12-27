@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 from .db import connect, init_db
+from .forecast_store import refresh as refresh_forecast
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
@@ -195,6 +196,12 @@ def main():
         init_db(root)
         with closing(connect(root)) as db:
             error = sync(db, now, args.start, args.end, args.force)
+            if not error and args.start is None:
+                try:
+                    refresh_forecast(db, now, open_erp)
+                except Exception:
+                    # Do not expose driver errors or invalidate a successful sales sync.
+                    error = "预测样本同步失败，保留已有数据，下次同步重试。"
     except Exception:
         error = "无法启动销售数据同步，请检查服务配置或存储。"
     if error:

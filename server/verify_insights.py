@@ -1,4 +1,4 @@
-"""Check a historical slot in memory. Only --call-api sends five paid requests."""
+"""Check a historical slot in memory. Only --call-api sends six paid requests."""
 
 import argparse
 import json
@@ -89,7 +89,13 @@ def verify(app, end, now, call_api):
 
     report = json.loads(row["payload"])
     check(report["advice"] and report["suggestions"], "本期建议或追问为空。")
-    print("已返回历史回算区间。" if report["forecast"] else "模型选择不提供区间。")
+    forecast = report["forecast"]
+    check(
+        forecast and forecast.get("version") == 2 and
+        forecast["low"] <= forecast["point"] <= forecast["high"] and forecast["actual"] is None,
+        "未取得历史回算区间或中心估计有误。",
+    )
+    print("已返回历史回算区间及中心估计。")
     g.db.execute("DELETE FROM insight_notes WHERE day=? AND days=7", (day.isoformat(),))
     result = post("insights/erp/notes", date=day.isoformat(), days=7)
     notes = result["notes"]

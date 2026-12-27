@@ -17,6 +17,7 @@ import './business-report.css'
 type Forecast = {
   low: number
   high: number
+  point?: number
   actual: number | null
   method: string
   series: { at: string; value: number }[]
@@ -39,6 +40,7 @@ type Report = {
   period_revision?: OrderRevision
   actual_revision?: OrderRevision
   forecast: Forecast | null
+  forecast_note?: string
   actual: number | null
   suggestions: string[]
   erp_date: string | null
@@ -99,13 +101,13 @@ function Trend({ f, next, replayed }: { f: Forecast; next: string; replayed: boo
   const x = (i: number) => (100 * i) / recent.length
   const last = recent.length - 1
   const points = recent.map((p, i) => x(i) + ',' + y(p.value))
-  const midpoint = (f.low + f.high) / 2
-  const forecastLines = f.actual == null || f.low === f.high ? [midpoint] : [f.low, f.high]
+  const estimate = f.point ?? (f.low + f.high) / 2
+  const forecastLines = f.actual == null || f.low === f.high ? [estimate] : [f.low, f.high]
   if (f.actual != null) points.push('100,' + y(f.actual))
   return (
     <figure className="br-trend">
       <figcaption>
-        <span>实际</span>
+        <span>{f.point == null ? '实际' : '单量'}</span>
         <span>{replayed ? '回算' : '预测'}{f.actual != null && '区间'}</span>
         <small>每 2 小时新增单数</small>
       </figcaption>
@@ -135,7 +137,9 @@ function Trend({ f, next, replayed }: { f: Forecast; next: string; replayed: boo
         ))}
         <span style={{ left: '100%' }}>
           {f.actual == null ? (
-            <b style={{ top: y(midpoint) + '%' }} aria-label={(replayed ? '回算' : '预测') + range(f)} />
+            <b style={{ top: y(estimate) + '%' }} aria-label={(replayed ? '回算' : '预测') + range(f)}>
+              {f.point}
+            </b>
           ) : (
             <b style={{ top: y(f.actual) + '%' }} aria-label={'实际新增 ' + f.actual + ' 单'}>
               {f.actual}
@@ -199,20 +203,27 @@ function Brief({
           <>
             <div className="br-estimate">
               <strong>{range(f)}</strong>
-              {r.retrospective ? '回算新增销售单' : '预计新增销售单'}
+              {f.point != null
+                ? (r.retrospective ? '回算约 ' : '预计新增约 ') + f.point + ' 单'
+                : r.retrospective ? '回算新增销售单' : '预计新增销售单'}
             </div>
             <Trend f={f} next={r.next_at} replayed={r.retrospective} />
-            <p>{f.method}</p>
+            <p>
+              {f.point != null && (f.actual == null
+                ? '实线为当时已入账单量。'
+                : '末点为实际新增，此前各点为当时已入账单量。')}
+              {f.method}
+            </p>
           </>
         ) : (
           <p>
-            {r.supplement
+            {r.forecast_note || (r.supplement
               ? '出报告时销售尚未同步完整，本期未提供预测。'
               : !r.erp_date
                 ? '暂无可用于预测的销售单数据。'
                 : !r.ai
                   ? '智能分析暂未完成，本期只显示统计数据。'
-                  : '本期没有足够依据给出预测范围。'}
+                  : '本期没有足够依据给出预测范围。')}
           </p>
         )}
         {r.actual != null && (
